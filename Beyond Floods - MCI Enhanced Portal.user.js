@@ -1,0 +1,149 @@
+// ==UserScript==
+// @name         Beyond Floods - MCI Enhanced Portal
+// @namespace    MCI
+// @version      0.2.8
+// @description  Read-only customer and policy navigation for Beyond Floods and BillitNow.
+// @match        https://natgen.beyondfloods.com/Public/AgentDashboard*
+// @match        https://natgen.beyondfloods.com/Public/RetrieveQuote*
+// @match        https://natgen.beyondfloods.com/Public/UserDefinedSearch*
+// @match        https://www.billitnow.com/Apps/PolicyList.aspx*
+// @match        https://billitnow.com/Apps/PolicyList.aspx*
+// @grant        GM_xmlhttpRequest
+// @connect      billitnow.com
+// @connect      www.billitnow.com
+// @run-at       document-idle
+// ==/UserScript==
+(() => {
+  'use strict';
+  const BF='https://natgen.beyondfloods.com', BILL='https://www.billitnow.com';
+  const isBF=location.origin===BF;
+  const isBillList=!isBF && ['https://www.billitnow.com','https://billitnow.com'].includes(location.origin) && /^\/Apps\/PolicyList\.aspx$/i.test(location.pathname);
+  if(isBF && !document.body.classList.contains('logged-in-broker')) return;
+  if(!isBF){
+    if(!isBillList || !/BeyondFloods/i.test(document.querySelector('#hylSignOut')?.getAttribute('href')||'') || [...new URLSearchParams(location.search).keys()].some(k=>k.toLowerCase()==='parentid')) return;
+    if(new URLSearchParams(location.search).get('mciView')==='original' || location.hash==='#mci-original') return;
+  }
+  const dashboard = /^\/Public\/AgentDashboard\/?$/i.test(location.pathname);
+  if (isBF && !dashboard) {
+    // Preserve the native carrier-search fallback without mounting our dashboard.
+    if (/^\/Public\/(RetrieveQuote|UserDefinedSearch)\/?$/i.test(location.pathname)) {
+      const renameExport = () => { const b=document.querySelector('[data-action="open-excel-file"]'); if(b && b.textContent!=='Export Policy Results (XML)') b.textContent='Export Policy Results (XML)'; };
+      renameExport();
+      const observer=new MutationObserver(renameExport);
+      observer.observe(document.body,{childList:true,subtree:true});
+      window.addEventListener('pagehide',()=>observer.disconnect(),{once:true});
+      if(location.hash.startsWith('#mci-policy=')) {
+        let p=''; try { p=decodeURIComponent(location.hash.slice(12)); } catch {}
+        if(/^\d[\d-]+$/.test(p)) {
+          const apply=()=>{
+            const f=[...document.querySelectorAll('form[id^="searchForm"]')].find(form=>[...form.querySelectorAll('input[name$=".ParameterName"]')].some(x=>x.value==='NatGenPolicyNumber'));
+            const k=f&&[...f.querySelectorAll('input[name$=".ParameterName"]')].find(x=>x.value==='NatGenPolicyNumber');
+            const field=k&&f.elements.namedItem(k.name.replace('.ParameterName','.ParameterValue'));
+            const button=document.querySelector('#agentSearchButton');
+            if(!field||!button)return false;
+            field.value=p;history.replaceState(null,'',location.pathname+location.search);button.click();return true;
+          };
+          if(!apply()) { const wait=new MutationObserver(()=>{if(apply())wait.disconnect();});wait.observe(document.body,{childList:true,subtree:true});setTimeout(()=>wait.disconnect(),30000);window.addEventListener('pagehide',()=>wait.disconnect(),{once:true}); }
+        }
+      }
+    }
+    return;
+  }
+  const clean=s=>String(s||'').replace(/\s+/g,' ').trim();
+  const el=(tag,text,cls)=>{const x=document.createElement(tag); if(text!=null)x.textContent=text;if(cls)x.className=cls;return x;};
+  function safeLink(raw,base,paths){try{const u=new URL(String(raw||'').replace(/&amp;/g,'&'),base);return u.protocol==='https:'&&['billitnow.com','www.billitnow.com'].includes(u.hostname)&&paths.includes(u.pathname.toLowerCase())?u.href:null;}catch{return null;}}
+  function formatLocation(value){return clean(value).replace(/\s*\.\s*(?=[A-Z]{2}\s*[-, ]?\d{5}\b)/g,', ').replace(/\b([A-Z]{2})\s*-\s*(?=\d{5}\b)/g,'$1 ');}
+  function customers(doc,base){const t=doc.querySelector('table[id$="_gridEntity"]');if(!t)return null;return [...t.rows].flatMap(r=>{const a=r.querySelector('a[href*="EntityDetail.aspx"]');const href=a&&safeLink(a.getAttribute('href'),base,['/apps/entitydetail.aspx']);return href?[{name:clean(a.textContent),detail:formatLocation(r.cells[1]?.textContent),href}]:[];});}
+  function policies(doc,base){for(const t of doc.querySelectorAll('table')){const rows=[...t.rows];const h=rows.find(r=>{const a=[...r.cells].map(c=>clean(c.textContent).toLowerCase());return a.includes('policy')&&a.includes('policyholder')&&a.includes('effective date');});if(!h)continue;const ix=[...h.cells].map(c=>clean(c.textContent).toLowerCase());const get=(r,k)=>clean(r.cells[ix.indexOf(k)]?.textContent);return rows.slice(rows.indexOf(h)+1).flatMap(r=>{const p=get(r,'policy'),n=get(r,'policyholder');if(!/^\d[\d-]+$/.test(p)||!n)return [];const a=r.querySelector('a[href*="PolicyDetail.aspx"]'),c=r.querySelector('a[href*="EntityDetail.aspx"]');return [{name:n,policy:p,effective:get(r,'effective date'),expires:get(r,'expiration date'),premium:get(r,'total premium'),href:a&&safeLink(a.getAttribute('href'),base,['/apps/policydetail.aspx']),customer:c&&safeLink(c.getAttribute('href'),base,['/apps/entitydetail.aspx'])}];});}return null;}
+  const dashboardAnchor=document.querySelector(isBF?'.instanda-main-content-container':'#content');if(!dashboardAnchor)return;
+  const panel=el('section');panel.id='mci-bf-portal';const root=panel.attachShadow({mode:'open'});
+  root.innerHTML=`<style>:host{display:block;max-width:1400px;margin:16px auto;padding:0 12px;font:14px/1.45 system-ui,Segoe UI,sans-serif;color:#172b3b;text-align:left}*{box-sizing:border-box} .shell{background:#fff;border:1px solid #cdd9e3;border-radius:12px;overflow:hidden;box-shadow:0 4px 18px #1232}.head{background:#12374c;color:white;padding:15px 18px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}.head strong{font-size:19px}.head small{color:#d2e4ed}.spacer{flex:1}.body{padding:16px}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}button,a.btn{font:inherit;font-weight:600;border:1px solid #bccbd5;background:#fff;color:#18394d;padding:7px 12px;border-radius:6px;cursor:pointer;text-decoration:none;display:inline-block}button:hover,a.btn:hover{background:#eaf3f8}button:disabled{opacity:.5;cursor:default}.primary,.active{background:#176c86;color:white;border-color:#176c86}.primary:hover,.active:hover{background:#14596d}.head button{background:#fff;color:#12374c}input{font:inherit;border:1px solid #b9c9d4;border-radius:6px;padding:9px;min-width:180px;flex:1}.status{font-size:13px;color:#526674;margin:8px 0;white-space:pre-wrap}.error{color:#a52525}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;font:inherit}th,td{text-align:left;padding:9px 8px;border-bottom:1px solid #e0e7ec;white-space:nowrap}th{background:#eef4f7;color:#36536a}tbody tr:hover{background:#f5f9fb}td .btn,td button{padding:5px 8px;font-size:12px;margin-right:4px}.note{font-size:12px;color:#60717d;margin-top:12px}.hidden{display:none!important}.terms{padding:12px;background:#f0f6f8;white-space:normal}.term{display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:white;border:1px solid #cdd9e3;border-radius:7px;padding:12px;margin:6px 0}.term span{white-space:normal}.textlink{border:0;padding:0!important;color:#176c86;text-decoration:underline;background:transparent}.customerlink{color:#176c86;text-decoration:underline;font-weight:600}.customerlink:hover{color:#12374c}.customerlink:focus-visible{outline:2px solid #176c86;outline-offset:3px}.term .docs{background:#168445;color:white}.external::after{content:" ↗";font-size:.85em;opacity:.8}.term-info{flex:1;min-width:240px}.term-actions{display:flex;gap:6px;align-items:center;margin-left:auto;flex-shrink:0}.term-title{display:block;margin-bottom:3px}.term-status{font-weight:700}.term-status.issued{color:#168445}.term-status.cancelled{color:#b42323}.term-status.expired{color:#64748b}.term-status.other{color:#946200}.term-error{font-size:12px;color:#a52525;white-space:normal}</style><div class="shell"><div class="head"><strong>Beyond Floods · MCI</strong><small>Enhanced Portal v0.2.8</small><span class="spacer"></span><button id="original" type="button">Original View</button></div><div class="body" id="body"><div class="row" id="nav"></div><div class="row"><input id="filter" placeholder="Filter name, policy, city, state or ZIP…"><button id="refresh" type="button">Refresh</button><button id="cancel" type="button" disabled>Cancel</button></div><div id="status" class="status" role="status" aria-live="polite"></div><div class="tablewrap"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div><div class="note">Read-only navigation · Existing carrier login required · Records are held only in this page's memory. No background polling.</div></div></div>`;
+  const $=id=>root.getElementById(id);const btn=(label,fn)=>{const b=el('button',label);b.type='button';b.addEventListener('click',fn);return b;};
+  function externalButton(label,fn){const b=btn(label,fn);b.classList.add('external');b.title='Open in new tab';return b;}
+  function link(label,href){const a=el('a',label,'btn');a.href=href;a.target='_blank';a.rel='noopener noreferrer';a.classList.add('external');a.title='Open in new tab';return a;}
+  if(!isBF)$('nav').append(link('Beyond Floods Dashboard',BF+'/Public/AgentDashboard'));
+  if(!isBF)$('nav').append(link('Carrier Search',BF+'/Public/RetrieveQuote'));
+  $('nav').append(link('BillitNow',BILL+'/Apps/Welcome.aspx'),link('Original Policy List',BILL+'/Apps/PolicyList.aspx?mciView=original'));
+  if(isBF){const q=document.querySelector('a[href*="StartNewQuote"]');if(q)$('nav').append(link('New Quote',q.href));}
+  let mode='policies', records=[], req=null, generation=0, original=false;const cache=new Map();const termCache=new Map();let expanded=null, termController=null, termState=null;
+  const old=[];
+  const origCandidates=isBF?[]:[...dashboardAnchor.children].filter(e=>e.matches('h1.video-link,h2,#content-normal'));
+  for(const e of origCandidates)if(e){old.push([e,e.style.display]);e.style.display='none';}
+  if(isBF){
+    const nativeStyle=el('style');
+    nativeStyle.textContent=`
+      .mci-bf-native .instanda-agentdashboard-default-content > .welcome-banner-wrapper,
+      .mci-bf-native .instanda-agentdashboard-default-content > .step {display:none!important}
+      .mci-bf-native .agentDashboardResultsContainerCustom {width:100%;max-width:1400px;margin:0 auto 24px;padding:0 12px;box-sizing:border-box;color:#172b3b;font:14px/1.45 system-ui,Segoe UI,sans-serif}
+      .mci-bf-native .agentDashboardResultsContainerCustom > #agentSearchControl,
+      .mci-bf-native .agentDashboardResultsContainerCustom > .agentDashboardTableContainer {background:#fff;border:1px solid #cdd9e3;border-radius:10px;padding:14px 16px;margin:0 0 12px;box-shadow:0 3px 12px #1231;box-sizing:border-box}
+      .mci-bf-native #searchTitle,.mci-bf-native .agentDashboardTableContainer > h4 {color:#12374c;font:600 16px/1.4 system-ui,Segoe UI,sans-serif;margin:0 0 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;text-transform:none}
+      .mci-bf-native #agentSearchParameters .form-control {border:1px solid #b9c9d4;border-radius:6px;box-shadow:none;color:#172b3b}
+      .mci-bf-native #agentSearchButton {background:#176c86;border-color:#176c86;border-radius:6px;color:white}
+      .mci-bf-native .agentDashboardTableContainer table {font:inherit;width:100%}
+      .mci-bf-native .agentDashboardTableContainer table th {background:#eef4f7;color:#36536a;padding:9px 8px}
+      .mci-bf-native .agentDashboardTableContainer table td {padding:9px 8px;border-bottom:1px solid #e0e7ec}
+      .mci-bf-native .agentDashboardTableContainer table a {color:#176c86}
+      .mci-bf-collapse-toggle {display:none!important}
+      .mci-bf-native .mci-bf-collapse-toggle {display:inline-block!important;border:1px solid #bccbd5;background:white;color:#18394d;border-radius:6px;padding:4px 9px;font:600 12px system-ui;cursor:pointer}
+      .mci-bf-native .mci-bf-collapsed > :not(h3):not(h4) {display:none!important}
+      .mci-bf-native .mci-bf-collapsed > h3,.mci-bf-native .mci-bf-collapsed > h4 {margin-bottom:0!important}
+    `;
+    document.head.append(nativeStyle);
+    dashboardAnchor.classList.add('mci-bf-native');
+    for(const selector of ['#agentSearchControl','#quotesContainerCustom','#policiesContainerCustom','#renewalsContainerCustom']){
+      const section=dashboardAnchor.querySelector(selector),heading=section?.querySelector('h3,h4');
+      if(!heading)continue;
+      const toggle=btn('Collapse',()=>{const collapsed=section.classList.toggle('mci-bf-collapsed');toggle.textContent=collapsed?'Expand':'Collapse';toggle.setAttribute('aria-expanded',String(!collapsed));});
+      toggle.className='mci-bf-collapse-toggle';toggle.setAttribute('aria-expanded','true');toggle.setAttribute('aria-controls',section.id);heading.append(toggle);
+    }
+  }
+  $('original').onclick=()=>{original=!original;$('body').classList.toggle('hidden',original);$('original').textContent=original?'Enhanced View':'Original View';if(isBF)dashboardAnchor.classList.toggle('mci-bf-native',!original);for(const [e,display] of old)e.style.display=original?display:'none';};
+  function status(msg,error=false){$('status').textContent=msg;$('status').classList.toggle('error',error);}
+  function nativeSearch(p){const url=new URL(BF+'/Public/RetrieveQuote');url.hash='mci-policy='+encodeURIComponent(p);window.open(url.href,'_blank','noopener');}
+  function searchForm(doc){return [...doc.querySelectorAll('form[id^="searchForm"]')].find(f=>[...f.querySelectorAll('input[name$=".ParameterName"]')].some(x=>x.value==='NatGenPolicyNumber'));}
+  function carrierURL(raw,path){try{const u=new URL(raw,BF);return u.origin===BF&&u.pathname.toLowerCase()===path.toLowerCase()?u:null;}catch{return null;}}
+  function parseTerms(html,p){const d=new DOMParser().parseFromString(html,'text/html'), out=[];for(const table of d.querySelectorAll('table.agentTable, table.agent-table, table#agentSearchResultsTable')){const headers=[...table.querySelectorAll('thead th')].map(x=>clean(x.textContent).toLowerCase());const at=(r,k)=>clean(r.cells[headers.indexOf(k)]?.textContent);for(const r of table.querySelectorAll('tbody > tr.active-quoteRow')){if(at(r,'policy number')!==p)continue;const a=r.querySelector('a[href*="ViewQuoteOrPolicy"]');const u=carrierURL(a?.getAttribute('href'),'/Public/ViewQuoteOrPolicy');if(!u||!u.searchParams.get('quoteRef')||!u.searchParams.get('packageId'))continue;out.push({ref:at(r,'quote reference id'),date:at(r,'term effective date'),status:at(r,'status'),premium:at(r,'premium'),total:at(r,'premium w fees / taxes'),tier:at(r,'selected coverage tier'),coverage:at(r,'coverages'),zone:at(r,'nfip flood zone'),url:u.href});}}return out.sort((a,b)=>new Date(b.date)-new Date(a.date));}
+  function validateSearchResponse(j){
+    if(!j||typeof j!=='object'||Array.isArray(j))throw Error('Unexpected carrier search response. Try Carrier Search.');
+    const v=j.ValidationErrors;
+    const hasErrors=Array.isArray(v)?v.length>0:typeof v==='string'?v.trim().length>0:v&&typeof v==='object'?Object.keys(v).length>0:!!v;
+    if(j.successResult===false||hasErrors){
+      const messages=(Array.isArray(v)?v:[v]).flatMap(x=>typeof x==='string'?[x]:x&&typeof x==='object'?[x.ErrorMessage,x.Message,x.message].filter(y=>typeof y==='string'):[]);
+      const detail=clean([typeof j.message==='string'?j.message:'',...messages].filter(Boolean).join(' · ')).slice(0,400);
+      throw Error('Carrier search failed'+(detail?': '+detail:'. Try Carrier Search.'));
+    }
+    if(Number(j.numberOfResults)!==0&&typeof j.policy!=='string')throw Error('Carrier response is missing policy results. Try Carrier Search.');
+  }
+  let cachedSearchForm=null;
+  async function getTerms(p,signal){let form=searchForm(document)||cachedSearchForm;if(!form){const res=await fetch(BF+'/Public/RetrieveQuote',{credentials:'same-origin',signal});if(!res.ok)throw Error('Search page HTTP '+res.status);const d=new DOMParser().parseFromString(await res.text(),'text/html');form=searchForm(d);cachedSearchForm=form||null;}if(!form)throw Error('Carrier search form unavailable. Sign in again or use Carrier Search.');const data=new URLSearchParams(new FormData(form));for(const x of form.querySelectorAll('input[name$=".ParameterName"]'))data.set(x.name.replace('.ParameterName','.ParameterValue'),x.value==='NatGenPolicyNumber'?p:'');if(!data.get('__RequestVerificationToken'))throw Error('Search verification field missing. Reload the page.');data.set('pageNumber','1');const res=await fetch(BF+'/public/GetUserDefinedAgentSearchResults',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8','X-Requested-With':'XMLHttpRequest'},body:data,signal});if(!res.ok){cachedSearchForm=null;throw Error('Carrier search HTTP '+res.status);}let j;try{j=await res.json();validateSearchResponse(j);}catch(e){cachedSearchForm=null;throw e;}const terms=parseTerms(j.policy||'',p);const more=!!(j.navigate&&/btnNext|btnSeeAll/.test(j.navigate));if(!terms.length&&Number(j.numberOfResults)>0)throw Error('Carrier returned results, but no matching policy term could be read for this policy. Try Carrier Search.');return {terms,more};}
+  function cancelTerms(){if(termController){termController.abort();termController=null;}}
+  async function searchPolicy(p,force=false){if(!isBF){nativeSearch(p);return;}if(expanded===p&&!force){cancelTerms();expanded=null;render();return;}cancelTerms();expanded=p;const cached=termCache.get(p);if(cached&&!force&&Date.now()-cached.time<120000){termState=cached;render();return;}const ctl=new AbortController();termController=ctl;const started=performance.now();termState={loading:true};render();const timer=setTimeout(()=>ctl.abort(),230000);try{const result=await getTerms(p,ctl.signal);if(termController!==ctl)return;termState={...result,time:Date.now(),seconds:((performance.now()-started)/1000).toFixed(1)};termCache.set(p,termState);}catch(e){if(termController!==ctl)return;termState={error:ctl.signal.aborted?'Search cancelled or timed out.':e.message};}finally{clearTimeout(timer);if(termController===ctl){termController=null;render();}}}
+  function money(v){const raw=String(v??'').trim();if(!/^\$?\s*-?\d[\d,]*(?:\.\d+)?$/.test(raw))return raw||'—';const n=Number(raw.replace(/[$,\s]/g,''));return Number.isFinite(n)?n.toLocaleString('en-US',{style:'currency',currency:'USD'}):raw;}
+  function coverageMoney(v){return String(v||'').replace(/\$\s*\d[\d,]*(?:\.\d+)?/g,m=>{const n=Number(m.replace(/[$,\s]/g,''));return Number.isFinite(n)?n.toLocaleString('en-US',{style:'currency',currency:'USD',minimumFractionDigits:Number.isInteger(n)?0:2,maximumFractionDigits:2}):m;});}
+  function statusClass(v){return /^issued$/i.test(v)?'issued':/cancel/i.test(v)?'cancelled':/expired|lapsed/i.test(v)?'expired':'other';}
+  function showTerms(r,cols){const tr=el('tr'),td=el('td',null,'terms');td.colSpan=cols;tr.append(td);const header=el('div',null,'row');header.append(el('strong','Policy terms · '+r.policy),btn('Refresh terms',()=>searchPolicy(r.policy,true)),externalButton('Carrier Search',()=>nativeSearch(r.policy)));if(termState?.loading){header.append(btn('Cancel',()=>{cancelTerms();termState={error:'Search cancelled.'};render();}));}td.append(header);if(termState?.loading)td.append(el('div','Loading policy history from Beyond Floods…'));else if(termState?.error)td.append(el('div',termState.error,'error'));else {td.append(el('div',`${termState?.terms?.length||0} matching terms · ${termState?.seconds||'—'} sec · ${termState?.more?'More results may exist; use Carrier Search.':'Returned page only.'}`,'status'));for(const t of termState?.terms||[]){const row=el('div',null,'term');const info=el('div',null,'term-info'),title=el('strong',t.date+' · ','term-title');title.append(el('span',t.status,'term-status '+statusClass(t.status)));info.append(title,el('span',`${t.tier} · ${money(t.premium)} · Premium incl. fees/taxes: ${money(t.total)} · Zone ${t.zone} · ${coverageMoney(t.coverage)}`));const actions=el('div',null,'term-actions');actions.append(link('Policy details',t.url));row.append(info,actions);const docs=btn('Documents',async()=>{const tab=window.open('about:blank','_blank');if(!tab){status('Popup blocked. Allow popups for Beyond Floods and retry.',true);return;}tab.opener=null;try{tab.document.title='Beyond Floods — Loading documents';tab.document.body.textContent='Loading policy documents from Beyond Floods…';}catch{}docs.disabled=true;docs.textContent='Opening…';try{const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),90000);let html;try{const res=await fetch(t.url,{credentials:'same-origin',signal:ctl.signal});if(!res.ok)throw Error('HTTP '+res.status);html=await res.text();}finally{clearTimeout(timer);}const d=new DOMParser().parseFromString(html,'text/html');const a=d.querySelector('a.btnViewDocs[href]');const u=carrierURL(a?.getAttribute('href'),'/Public/AgentAllDocs');const v=new URL(t.url);if(!u||u.searchParams.get('quoteRef')!==v.searchParams.get('quoteRef')||u.searchParams.get('packageId')!==v.searchParams.get('packageId'))throw Error('Document link could not be verified. Open Policy details instead.');if(tab.closed)throw Error('Document tab was closed. Click Documents to retry.');tab.location.replace(u.href);}catch(e){try{if(!tab.closed)tab.close();}catch{}status(e.message,true);}finally{docs.disabled=false;docs.textContent='Documents';}});docs.className='docs external';docs.title='Open documents in new tab';actions.append(docs);td.append(row);}}return tr;}
+  function exportCSV(){if(!records.length)return;const q=clean($('filter').value).toLowerCase();const rows=records.filter(r=>[r.name,r.policy,r.detail].join(' ').toLowerCase().includes(q));const esc=v=>'"'+String(v??'').replace(/^[=+@-]/,"'$&").replace(/"/g,'""')+'"';const fields=mode==='policies'?['name','detail','policy','effective','expires','premium']:['name','detail'];const csv=[fields.join(','),...rows.map(r=>fields.map(k=>esc(r[k])).join(','))].join('\r\n');const url=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}));const a=el('a');a.href=url;a.download='Beyond Floods - '+mode+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);}
+  function render(){const headers=mode==='policies'?['Customer','Location','Policy #','Effective','Expiration','Premium','Actions']:['Customer','Location'];const hr=el('tr');for(const h of headers)hr.append(el('th',h));$('thead').replaceChildren(hr);$('tbody').replaceChildren();const q=clean($('filter').value).toLowerCase();const filtered=records.filter(r=>[r.name,r.policy,r.detail].join(' ').toLowerCase().includes(q));for(const r of filtered){const tr=el('tr');const name=el('td');const href=mode==='policies'?r.customer:r.href;if(href){const a=link(r.name,href);a.classList.remove('btn');a.classList.add('customerlink');name.append(a);}else name.textContent=r.name;tr.append(name);if(mode==='policies'){tr.append(el('td',r.detail||'—'));const cell=el('td');const b=btn(r.policy,()=>searchPolicy(r.policy));b.className='textlink'+(!isBF?' external':'');if(!isBF)b.title='Open carrier search in new tab';cell.append(b);tr.append(cell);for(const v of [r.effective,r.expires,r.premium])tr.append(el('td',v||'—'));}else tr.append(el('td',r.detail||'—'));const td=el('td');if(mode==='policies'){if(r.href)td.append(link('Billing',r.href));td.append(isBF?btn(expanded===r.policy?'Close terms':'Policy / files',()=>searchPolicy(r.policy)):externalButton('Policy / files',()=>searchPolicy(r.policy)));tr.append(td);}$('tbody').append(tr);if(mode==='policies'&&expanded===r.policy)$('tbody').append(showTerms(r,headers.length));}if(!filtered.length){const tr=el('tr');const td=el('td',records.length?'No matching records.':'No records loaded.');td.colSpan=headers.length;tr.append(td);$('tbody').append(tr);}}
+  function stop(){generation++;if(req){try{req.abort();}catch{}req=null;}$('cancel').disabled=true;$('refresh').disabled=false;}
+  function entityKey(href){try{const u=new URL(href);return [...u.searchParams].find(([k])=>k.toLowerCase()==='entityid')?.[1]||'';}catch{return '';}}
+  function locationShort(value){return formatLocation(value).replace(/\b(\d{5})-\d{4}\b/g,'$1');}
+  function mergeLocations(list,people){const byId=new Map();for(const c of people){const id=entityKey(c.href);if(id)byId.set(id,locationShort(c.detail));}return list.map(r=>({...r,detail:byId.get(entityKey(r.customer))||''}));}
+  function loadLocations(base,thisGen,message){
+    const url=base+'/Apps/EntityList.aspx?EntityType=PHR';
+    status(message+' · Loading locations…');$('cancel').disabled=false;$('refresh').disabled=true;
+    const finish=(error,people)=>{if(thisGen!==generation)return;req=null;$('cancel').disabled=true;$('refresh').disabled=false;if(error){status(message+' · Locations unavailable: '+error);return;}records=mergeLocations(records,people);cache.set('policies',{records,time:Date.now()});render();const missing=records.filter(r=>!r.detail).length;status(message+(missing?' · '+missing+' location(s) unavailable':' · Locations loaded'));};
+    try{req=GM_xmlhttpRequest({method:'GET',url,timeout:90000,onload:r=>{if(thisGen!==generation)return;try{if(r.status!==200)throw Error('HTTP '+r.status);const d=new DOMParser().parseFromString(r.responseText,'text/html');if(!safeLink(r.finalUrl||url,base,['/apps/entitylist.aspx'])||!/BeyondFloods/i.test(d.querySelector('#hylSignOut')?.getAttribute('href')||''))throw Error('unexpected carrier page');const people=customers(d,r.finalUrl||url);if(people===null)throw Error('customer list not found');finish(null,people);}catch(e){finish(e.message);}},onerror:()=>finish('network error'),ontimeout:()=>finish('request timed out'),onabort:()=>finish('cancelled')});}catch(e){finish(e.message);}
+  }
+  function load(next,force=false){cancelTerms();expanded=null;stop();const started=performance.now();mode=next;records=[];render();const cached=cache.get(mode);if(cached&&!force&&Date.now()-cached.time<120000){records=cached.records;render();status(`${records.length} records · loaded ${new Date(cached.time).toLocaleTimeString()}`);return;}const thisGen=generation;const path=mode==='policies'?'/Apps/PolicyList.aspx':'/Apps/EntityList.aspx?EntityType=PHR';const base=isBF?BILL:location.origin;const url=base+path;const parse=mode==='policies'?policies:customers;
+    const accept=(doc,finalUrl)=>{if(!safeLink(finalUrl,base,[path.split('?')[0].toLowerCase()])||! /BeyondFloods/i.test(doc.querySelector('#hylSignOut')?.getAttribute('href')||''))throw Error('BillitNow session not available or unexpected page. Open Billing using the carrier menu, then retry.');const found=parse(doc,finalUrl);if(found===null)throw Error('Expected list not found. Use Original Policy List.');records=found;cache.set(mode,{records,time:Date.now()});render();const message=`${records.length} records loaded · ${new Date().toLocaleTimeString()} · current returned page only · ${((performance.now()-started)/1000).toFixed(1)} sec`;loadLocations(base,thisGen,message);};
+    if(!force&&!isBF&&location.pathname.toLowerCase()===path.split('?')[0].toLowerCase()){try{accept(document,location.href);return;}catch{}}
+    status('Loading '+mode+' from BillitNow… You can cancel if the site is slow.');$('cancel').disabled=false;$('refresh').disabled=true;
+    const finish=()=>{if(thisGen!==generation)return false;req=null;$('cancel').disabled=true;$('refresh').disabled=false;return true;};
+    try{req=GM_xmlhttpRequest({method:'GET',url,timeout:90000,onload:r=>{if(!finish())return;try{if(r.status!==200)throw Error('BillitNow returned HTTP '+r.status);accept(new DOMParser().parseFromString(r.responseText,'text/html'),r.finalUrl||url);}catch(e){status(e.message,true);}},onerror:()=>{if(finish())status('Could not reach BillitNow. Open Billing normally, then click Refresh.',true);},ontimeout:()=>{if(finish())status('BillitNow did not respond within 90 seconds. Click Refresh to retry.',true);},onabort:()=>{if(finish())status('Loading cancelled.');}});}catch(e){if(finish())status(e.message,true);}}
+  $('nav').append(btn('Export CSV',exportCSV));$('filter').oninput=render;$('refresh').onclick=()=>load(mode,true);$('cancel').onclick=()=>{stop();status(records.length?'Loading cancelled. Existing policy records retained; click Refresh to retry.':'Loading cancelled. Click Refresh to retry.');};
+  dashboardAnchor.prepend(panel);
+  window.addEventListener('pagehide',()=>{stop();cancelTerms();termCache.clear();cachedSearchForm=null;expanded=null;cache.clear();records=[];});window.addEventListener('pageshow',e=>{if(e.persisted){render();status('Page restored. Click Refresh to load current records.');}});
+  if(isBF&&location.hash.startsWith('#mci-policy=')){const p=decodeURIComponent(location.hash.slice(12));if(/^\d[\d-]+$/.test(p)){history.replaceState(null,'',location.pathname+location.search);const f=searchForm(document);const k=f&&[...f.querySelectorAll('input[name$=".ParameterName"]')].find(x=>x.value==='NatGenPolicyNumber');const field=k&&f.elements.namedItem(k.name.replace('.ParameterName','.ParameterValue'));if(field){field.value=p;document.querySelector('#agentSearchButton')?.click();$('original').click();return;}}}
+  load('policies');
+})();
