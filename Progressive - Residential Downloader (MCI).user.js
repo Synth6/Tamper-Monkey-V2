@@ -1,8 +1,8 @@
-﻿// ==UserScript==
+// ==UserScript==
 // @name         Progressive - Residential Downloader (MCI)
 // @namespace    https://middlecreekins.com/
-// @version      1.7
-// @description  Progressive bulk downloader helper. Injects checkboxes before Date, highlights rows, downloads selected. Copy button exports ONLY checked rows as: Policy - Title - M-D-YYYY (no "(PDF)") for BAT renaming.
+// @version      1.9
+// @description  Progressive archive JSON PDF downloader with native and clipboard fallback.
 // @author       Ron
 // @match        https://policyservicing.apps.foragentsonly.com/app/documents-hub/*
 // @match        https://policyservicing.apps.foragentsonly.com/app/policy-hub/*
@@ -10,6 +10,7 @@
 // @match        https://*.foragentsonly.com/*
 // @match        https://*.apps.foragentsonly.com/*
 // @grant        none
+// @sandbox      raw
 // @updateURL  https://raw.githubusercontent.com/Synth6/Tamper-Monkey-V2/main/Progressive%20-%20Residential%20Downloader%20(MCI).user.js
 // @downloadURL  https://raw.githubusercontent.com/Synth6/Tamper-Monkey-V2/main/Progressive%20-%20Residential%20Downloader%20(MCI).user.js
 // ==/UserScript==
@@ -50,7 +51,15 @@
   }
 
   // ---- Data helpers ----
-  function getPolicyNumber() {
+  function getPolicyNumber(row) {
+    const tile = row && row.closest('pui-tile[data-pgr-id^="tlePolicyNumber"]');
+    if (tile) {
+      const heading = tile.querySelector('pui-h3[data-pgr-id^="lblPolicyNumber"] span[translate="no"]');
+      const value = clean(heading?.textContent);
+      const id = tile.getAttribute("data-pgr-id").match(/^tlePolicyNumber(\d{6,})$/);
+      return id && (!value || value === id[1]) ? id[1] : "";
+    }
+    if (row) return "";
     const span = document.querySelector('pui-h3[data-pgr-id^="lblPolicyNumber"] span[translate="no"]');
     const t = clean(span ? span.textContent : '');
     if (t) return t;
@@ -97,7 +106,7 @@
 
   function mmddyyToMDYYYY(s) {
     s = clean(s);
-    const m = s.match(/^(\d{2})\/(\d{2})\/(\d{2,4})$/);
+    const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
     if (!m) return s.replace(/\//g, '-');
     const mm = String(parseInt(m[1], 10)); // remove leading 0
     const dd = String(parseInt(m[2], 10));
@@ -121,6 +130,7 @@
     style.id = ID_STYLE;
     style.textContent = `
       .__mci_prog_active_row { outline:3px solid rgba(180,83,9,0.88)!important; outline-offset:-2px!important; border-radius:4px; }
+      .__mci_prog_sent { box-shadow: inset 4px 0 #16a34a; }
       .__mci_prog_selected_row { background: rgba(245,158,11,0.12)!important; }
       .__mci_prog_cb { width:16px; height:16px; cursor:pointer; accent-color:#16a34a; }
       .__mci_prog_cb_wrap { display:inline-flex; align-items:center; justify-content:center; width:26px; margin-right:10px; }
@@ -168,7 +178,7 @@
       wrap.appendChild(cb);
       dateSpan.parentNode.insertBefore(wrap, dateSpan);
 
-      cb.addEventListener('change', () => markSelected(row, cb.checked));
+      cb.addEventListener('change', () => { markSelected(row, cb.checked); updateCount(); });
     }
   }
 
@@ -192,7 +202,8 @@
       <button type="button" id="__mci_prog_sel_all__">Select all</button>
       <button type="button" id="__mci_prog_clear__">Clear</button>
       <button type="button" class="__mci_primary" id="__mci_prog_dl__">Download selected</button>
-      <button type="button" id="__mci_prog_copy__">Copy for BAT</button>
+      <button type="button" id="__mci_prog_copy__">Copy filenames (fallback)</button>
+      <button type="button" id="__mci_prog_native__">Native download</button>
     `;
     anchor.parentNode.insertBefore(bar, anchor);
 
@@ -205,7 +216,7 @@
         const cb = r && getCheckbox(r);
         if (cb) { cb.checked = true; markSelected(r, true); n++; }
       }
-      toast('Selected: ' + n);
+      updateCount(); toast('Selected: ' + n);
     });
 
     $('#__mci_prog_clear__', bar).addEventListener('click', () => {
@@ -218,13 +229,12 @@
         markSelected(r, false);
       }
       clearActiveHighlight();
-      toast('Cleared');
+      updateCount(); toast('Cleared');
     });
 
     $('#__mci_prog_copy__', bar).addEventListener('click', async () => {
       ensureCheckboxes();
-      const policy = sanitizeForFilenamePart(getPolicyNumber());
-      if (!policy) { toast('Policy # not found'); return; }
+      
 
       const lines = [];
       const links = getDocLinks();
@@ -234,6 +244,8 @@
         const cb = r && getCheckbox(r);
         if (!cb || !cb.checked) continue;
 
+        const policy = sanitizeForFilenamePart(getPolicyNumber(r));
+        if (!policy) { toast("Policy # not found"); return; }
         let title = sanitizeForFilenamePart(stripPdfTag(getRowTitle(r)));
         const dateRaw = getRowDate(r);
         const date = sanitizeForFilenamePart(mmddyyToMDYYYY(dateRaw));
@@ -268,49 +280,225 @@
       }
     });
 
+    $('#__mci_prog_native__', bar).addEventListener('click', async () => {
+      if (!R.active || R.busy) return;
+      const links = getDocLinks().filter(l => getCheckbox(getRowFromLink(l))?.checked);
+      R.busy = true;
+      try { for (const link of links) { if (!R.active || !link.isConnected) break; link.click(); await sleep(1800); } }
+      finally { R.busy = false; updateCount(); }
+    });
     $('#__mci_prog_dl__', bar).addEventListener('click', async () => {
       if (!R.active) { toast('Not active'); return; }
       ensureCheckboxes();
       await downloadSelected(1800);
     });
 
+    updateCount();
     return true;
   }
 
   // ---- Downloader ----
-  async function downloadSelected(delayMs) {
-    const links = getDocLinks();
-    const items = [];
-
-    for (let i = 0; i < links.length; i++) {
-      const link = links[i];
-      const row = getRowFromLink(link);
-      const cb = row && getCheckbox(row);
-      if (cb && cb.checked) items.push({ link, row });
-    }
-
-    if (!items.length) { toast('No documents selected'); return; }
-
-    toast('Downloading ' + items.length + 'â€¦');
-
-    for (let i = 0; i < items.length; i++) {
-      const row = items[i].row;
-      const link = items[i].link;
-
-      clearActiveHighlight();
-      if (row) row.classList.add('__mci_prog_active_row');
-
-      try { if (row) row.scrollIntoView({ block: 'center' }); } catch (e) {}
-      await sleep(220);
-
-      try { link.click(); } catch (e2) {}
-
-      await sleep(delayMs);
-    }
-
-    clearActiveHighlight();
-    toast('Done');
+  function filename(row) {
+    const policy = getPolicyNumber(row);
+    if (!policy) return '';
+    const title = sanitizeForFilenamePart(stripPdfTag(getRowTitle(row))) || 'Document';
+    const raw = getRowDate(row);
+    const date = /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(raw) ? mmddyyToMDYYYY(raw) : '';
+    return [policy, title, date].filter(Boolean).join(' - ');
   }
+
+  function updateCount() {
+    const button = document.getElementById('__mci_prog_dl__');
+    if (!button || R.busy) return;
+    const n = getDocLinks().filter(l => getCheckbox(getRowFromLink(l))?.checked).length;
+    const label = `Download selected (${n})`;
+    if (button.textContent !== label) button.textContent = label;
+    button.disabled = !n;
+  }
+
+  async function copyName(text) {
+    if (!text) return;
+    try { await navigator.clipboard.writeText(text); toast('Filename copied'); }
+    catch (_) {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.cssText = 'position:fixed;left:-9999px';
+      document.body.append(ta); ta.select();
+      try { toast(document.execCommand('copy') ? 'Filename copied' : 'Copy failed'); }
+      catch (_) { toast('Copy failed'); } finally { ta.remove(); }
+    }
+  }
+
+  // Observe the portal's authenticated XHR, without copying credentials or replaying requests.
+  // Rename only a native download whose bytes match the captured archive PDF.
+  function nativeDownload(item, name) {
+    return new Promise(resolve => {
+      const xp = XMLHttpRequest.prototype, ap = HTMLAnchorElement.prototype;
+      const originalOpen = xp.open, originalSend = xp.send;
+      const originalCreate = URL.createObjectURL, originalClick = ap.click;
+      const originalDispatch = EventTarget.prototype.dispatchEvent;
+      const originalRevoke = URL.revokeObjectURL;
+      const requests = new WeakMap(), blobs = new Map();
+      const policy = getPolicyNumber(item.row);
+      let finished = false, timer, captured = null, requestCount = 0, saving = false;
+      const finish = ok => {
+        if (finished) return;
+        finished = true; clearTimeout(timer);
+        if (xp.open === open) xp.open = originalOpen;
+        if (xp.send === send) xp.send = originalSend;
+        if (URL.createObjectURL === create) URL.createObjectURL = originalCreate;
+        if (ap.click === click) ap.click = originalClick;
+        if (EventTarget.prototype.dispatchEvent === dispatch) EventTarget.prototype.dispatchEvent = originalDispatch;
+        document.removeEventListener('click', captureClick, true);
+        R.cancelPending = null; blobs.clear(); captured = null;
+        resolve(ok);
+      };
+      function open(method, url, ...args) {
+        try {
+          const u = new URL(url, location.href);
+          const m = u.pathname.match(/^\/policypro\/v1\/policies\/(\d+)\/documents\/Archive\/[^/]+\/?$/i);
+          if (String(method).toUpperCase() === 'GET' && u.origin === 'https://api.progressive.com' && m && m[1] === policy) requests.set(this, true);
+          else requests.delete(this);
+        } catch (_) { requests.delete(this); }
+        return originalOpen.call(this, method, url, ...args);
+      }
+      function read(xhr) {
+        if (finished || xhr.readyState !== 4 || xhr.status !== 200 || requestCount !== 1) return;
+        try {
+          const data = xhr.responseType === 'json' ? xhr.response : JSON.parse(xhr.responseText);
+          if (String(data.mimeType).toLowerCase() !== 'pdf' || typeof data.document !== 'string') return;
+          const raw = atob(data.document.replace(/\s/g, ''));
+          if (!raw.startsWith('%PDF-')) return;
+          const bytes = Uint8Array.from(raw, c => c.charCodeAt(0));
+          captured = {bytes, encoded: data.document.replace(/\s/g, '')};
+        } catch (_) {}
+      }
+      function send(...args) {
+        if (requests.has(this)) {
+          requestCount++;
+          const xhr = this;
+          xhr.addEventListener('readystatechange', () => read(xhr));
+          // The application's handler may run first; inspect completed XHR on demand too.
+          currentXHR = xhr;
+        }
+        return originalSend.apply(this, args);
+      }
+      let currentXHR;
+      function create(obj) {
+        const url = originalCreate.call(this, obj);
+        if (!finished && obj instanceof Blob) blobs.set(url, obj);
+        return url;
+      }
+      function eligible(anchor) {
+        if (finished || saving || !R.active || !(anchor instanceof HTMLAnchorElement) || !anchor.hasAttribute('download')) return false;
+        if (currentXHR && !captured) read(currentXHR);
+        if (!captured || requestCount !== 1 || !item.link.isConnected || filename(item.row) !== item.base) return false;
+        const href = anchor.href;
+        const blob = blobs.get(href);
+        if (blob && blob.size === captured.bytes.length) return blob;
+        if (/^data:[^,]*;base64,/i.test(href) && href.slice(href.indexOf(',')+1) === captured.encoded) return true;
+        return false;
+      }
+      function intercept(anchor, match) {
+        if (saving) return;
+        saving = true;
+        const data = captured.bytes;
+        // For blobs, confirm byte-for-byte identity before assigning the filename.
+        (async () => {
+          let url;
+          try {
+            if (match !== true) {
+              const actual = new Uint8Array(await match.arrayBuffer());
+              if (actual.length !== data.length || !actual.every((v,i) => v === data[i])) throw Error('PDF mismatch');
+            }
+            if (finished || !R.active || !item.link.isConnected || filename(item.row) !== item.base) throw Error('Document changed');
+            url = originalCreate.call(URL, new Blob([data], {type:'application/pdf'}));
+            const a = document.createElement('a'); a.href = url; a.download = name + '.pdf';
+            document.body.append(a);
+            try { originalClick.call(a); } finally { a.remove(); }
+            finish(true);
+          } catch (_) { finish(false); }
+          finally { if (url) setTimeout(() => originalRevoke.call(URL,url), 60000); }
+        })();
+      }
+      function click(...args) {
+        const match = eligible(this);
+        if (match) { intercept(this, match); return; }
+        return originalClick.apply(this,args);
+      }
+      function dispatch(event) {
+        if (event?.type === 'click') {
+          const match = eligible(this);
+          if (match) { intercept(this,match); return false; }
+        }
+        return originalDispatch.call(this,event);
+      }
+      function captureClick(e) {
+        const a = e.target.closest?.('a[download]');
+        const match = eligible(a);
+        if (match) { e.preventDefault(); e.stopImmediatePropagation(); intercept(a,match); }
+      }
+      try {
+        xp.open = open; xp.send = send;
+        URL.createObjectURL = create; ap.click = click;
+        EventTarget.prototype.dispatchEvent = dispatch;
+        document.addEventListener('click', captureClick, true);
+        R.cancelPending = () => finish(false);
+        timer = setTimeout(() => finish(false), 20000);
+        item.link.click();
+      } catch (_) { finish(false); }
+    });
+  }
+
+  async function downloadSelected() {
+    if (R.busy || !R.active) return;
+    const items = getDocLinks().map(link => ({link, row: getRowFromLink(link)}))
+      .filter(i => getCheckbox(i.row)?.checked)
+      .map(i => ({...i, base: filename(i.row)}));
+    if (!items.length || items.some(i => !i.base)) { toast('Select documents with a valid policy number'); return; }
+    const used = new Set();
+    R.busy = true;
+    const bar = document.getElementById(ID_BAR);
+    const controls = bar ? [...bar.querySelectorAll('button')] : [];
+    const boxes = $all('input.__mci_prog_cb');
+    [...controls, ...boxes].forEach(el => el.disabled = true);
+    let count = 0;
+    // Block other page clicks while a native request is in flight, so a
+    // second manual document click cannot be mistaken for this download.
+    const guard = e => { if (e.isTrusted && R.busy) { e.preventDefault(); e.stopImmediatePropagation(); } };
+    document.addEventListener('click', guard, true);
+    try {
+      for (const item of items) {
+        if (!R.active || !item.link.isConnected || filename(item.row) !== item.base) break;
+        let name = item.base, n = 2;
+        while (used.has(name.toLowerCase())) name = `${item.base} (${n++})`;
+        used.add(name.toLowerCase());
+        clearActiveHighlight(); item.row.classList.add('__mci_prog_active_row');
+        const button = document.getElementById('__mci_prog_dl__');
+        if (button) button.textContent = `Downloading ${count+1}/${items.length}`;
+        if (!await nativeDownload(item, name)) {
+          toast('Automatic naming not confirmed. Batch stopped; check Downloads and use clipboard fallback.');
+          break;
+        }
+        count++;
+        item.row.classList.add('__mci_prog_sent');
+        const cb = getCheckbox(item.row); if (cb) cb.checked = false;
+        markSelected(item.row, false);
+        await sleep(350);
+      }
+      if (count === items.length) toast(`${count} named PDFs sent to browser`);
+    } finally {
+      document.removeEventListener('click', guard, true);
+      R.busy = false;
+      [...controls, ...boxes].forEach(el => el.disabled = false);
+      clearActiveHighlight(); updateCount();
+    }
+  }
+
+  document.addEventListener('click', e => {
+    if (!R.active || R.busy || !e.isTrusted) return;
+    const link = e.target.closest?.('a[data-pgr-id^="lnkDisplayTitle"]');
+    if (link) copyName(filename(getRowFromLink(link)));
+  }, true);
 
   // ---- Activation ----
   async function activate() {
@@ -340,6 +528,7 @@
         last = now;
         if (!document.getElementById(ID_BAR)) ensureBar();
         ensureCheckboxes();
+        updateCount();
       });
       R.mo.observe(document.body, { childList: true, subtree: true });
     }
@@ -349,6 +538,9 @@
 
   function deactivate() {
     R.active = false;
+    if (R.cancelPending) R.cancelPending();
+    $all('.__mci_prog_cb_wrap').forEach(el => el.remove());
+    $all('.__mci_prog_selected_row, .__mci_prog_sent').forEach(el => el.classList.remove('__mci_prog_selected_row', '__mci_prog_sent'));
     if (R.mo) { try { R.mo.disconnect(); } catch (e) {} R.mo = null; }
     const bar = document.getElementById(ID_BAR);
     if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
