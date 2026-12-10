@@ -1,249 +1,123 @@
-﻿// ==UserScript==
+// ==UserScript==
 // @name         Beyond Floods - Downloader (MCI) - Simple
 // @namespace    https://github.com/Synth6/Tampermonkey
-// @version      3.1.0
-// @description  Inject checkboxes + Select All + Download Selected into Beyond Floods Customer Documents page. Sequentially clicks the existing links (no fetch/blob).
+// @version      3.2.0
+// @description  Batch download and rename Beyond Floods PDFs with policy or quote reference; manual clipboard fallback.
 // @match        https://natgen.beyondfloods.com/*
 // @match        https://*.beyondfloods.com/*
 // @run-at       document-idle
-// @grant        none
+// @grant        GM_setClipboard
+// @grant        unsafeWindow
 // @updateURL  https://raw.githubusercontent.com/Synth6/Tamper-Monkey-V2/main/Beyond%20Floods%20-%20Downloader%20(MCI).user.js
 // @downloadURL  https://raw.githubusercontent.com/Synth6/Tamper-Monkey-V2/main/Beyond%20Floods%20-%20Downloader%20(MCI).user.js
 // ==/UserScript==
 
 (function () {
   'use strict';
-
-  var STYLE_ID = '__mci_bf_style__';
-  var TOOLBAR_ID = '__mci_bf_toolbar__';
-  var RUNNING = false;
-
-  function $(sel, root) { return (root || document).querySelector(sel); }
-  function $all(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
-  function sleep(ms) { return new Promise(function (res) { setTimeout(res, ms); }); }
-
-  function ensureStyle() {
-    if (document.getElementById(STYLE_ID)) return;
-    var st = document.createElement('style');
-    st.id = STYLE_ID;
-    st.textContent = `
-      .mci-bf-toolbar{
-        display:flex; align-items:center; gap:12px;
-        margin:10px 0 12px 0;
-        padding:10px 12px;
-        border:1px solid rgba(0,0,0,.15);
-        border-radius:10px;
-        background:#fff;
-        box-shadow:0 6px 18px rgba(0,0,0,.08);
-        max-width:980px;
+  const $ = (s, root=document) => root.querySelector(s);
+  const all = (s, root=document) => [...root.querySelectorAll(s)];
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const list = () => $('#documentsList');
+  const barId = '__mci_bf_toolbar__';
+  let running = false, waiting = false;
+  function status(msg) { const e=$('#mci_bf_status'); if(e) e.textContent=msg; }
+  function safe(s) { return String(s || '').replace(/[<>:"/\\|?*\x00-\x1f]/g,' ').replace(/\s+/g,' ').trim().replace(/[. ]+$/,'').slice(0,180); }
+  function eligible(a) {
+    try { const u=new URL(a.href,location.href); return u.origin===location.origin && /^\/Public\/(CombinedDocumentPdf|DownloadStoredPdfBuilder)$/i.test(u.pathname); } catch { return false; }
+  }
+  function docs() { return list() ? all('li > a[href]',list()).filter(eligible) : []; }
+  function reference() {
+    const vars = (typeof unsafeWindow !== 'undefined' ? unsafeWindow : window).Instanda?.Variables || {};
+    const valid = v => /^\d{5}-\d{5}$/.test(String(v || '').trim());
+    for (const k of ['NatGenPolicyNumber','BIN_carrier_policy_id_v2']) {
+      const v=String(vars[k] || '').trim(); if(valid(v)) return v;
+    }
+    // Read only literal assignments, never execute page source.
+    for (const k of ['NatGenPolicyNumber','BIN_carrier_policy_id_v2']) {
+      for (const script of all('script:not([src])')) {
+        const m=script.textContent.match(new RegExp("Instanda\\.Variables\\[['\"]"+k+"['\"]\\]\\s*=\\s*['\"]([^'\"]+)['\"]"));
+        if(m) { const v=m[1].replace(/\\x([0-9a-f]{2})/gi,(_,h)=>String.fromCharCode(parseInt(h,16))); if(valid(v)) return v; }
       }
-      .mci-bf-toolbar label{
-        display:flex; align-items:center; gap:8px;
-        font-weight:800; cursor:pointer;
+    }
+    const found=new Set(docs().map(a=>a.textContent.match(/^\s*Policy_BFS_.*?_(\d{5}-\d{5})(?:_|\b)/i)?.[1]).filter(Boolean));
+    if(found.size===1) return [...found][0];
+    const q=String(vars.QuoteRef || '').trim();
+    if(/^[A-Z0-9-]{3,30}$/i.test(q)) return 'Quote '+q;
+    const h=$('.agent-all-docs-responsive h3')?.textContent.match(/Customer documents\s+([A-Z0-9-]{3,30})\s*$/i);
+    return h ? 'Quote '+h[1] : '';
+  }
+  function filename(a, ref=reference()) {
+    let t=a.textContent.trim().replace(/\.pdf$/i,'');
+    if(/^QuoteSelected_BFS_/i.test(t)) t='Quote';
+    else if(/^Policy_BFS_/i.test(t)) t='Policy';
+    else if(/^InitialOnlinePaymentSubmitted$/i.test(t)) t='Initial Online Payment Submitted';
+    else t=t.replace(/_/g,' ');
+    return safe([ref,t].filter(Boolean).join(' - ')) + '.pdf';
+  }
+  function uniqueNames(anchors,ref) {
+    const used=new Set(); return anchors.map(a=>{ const base=filename(a,ref).slice(0,-4); let n=base+'.pdf',i=2; while(used.has(n.toLowerCase())) n=base+' ('+(i++)+').pdf'; used.add(n.toLowerCase()); return n; });
+  }
+  function boxes() { return docs().map(a=>$('.mci-bf-item',a.parentElement)).filter(Boolean); }
+  function sync() {
+    const b=boxes(), count=b.filter(x=>x.checked).length, master=$('#mci_bf_select_all'), btn=$('#mci_bf_download');
+    if(master) {master.checked=!!b.length&&count===b.length;master.indeterminate=count>0&&count<b.length;master.disabled=running;}
+    if(btn){btn.textContent='Download Selected ('+count+')';btn.disabled=running||!count;}
+    const clear=$('#mci_bf_clear');if(clear)clear.disabled=running||!count;
+    b.forEach(x=>x.disabled=running);
+  }
+  function mark(a,msg,color) {
+    let e=$('.mci-bf-result',a.parentElement);if(!e){e=document.createElement('span');e.className='mci-bf-result';a.after(e);}e.textContent=msg;e.style.color=color;
+  }
+  async function getPdf(a) {
+    if(!eligible(a)) throw Error('Unsupported document link');
+    const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),90000);
+    try {
+      const res=await fetch(a.href,{credentials:'same-origin',cache:'no-store',signal:controller.signal});
+      if(!res.ok || new URL(res.url).origin!==location.origin) throw Error('HTTP '+res.status+' or unexpected redirect');
+      const blob=await res.blob();
+      if(await blob.slice(0,5).text()!=='%PDF-') throw Error('Server did not return a PDF');
+      return new Blob([blob],{type:'application/pdf'});
+    } finally {clearTimeout(timer);}
+  }
+  function save(blob,name) {
+    const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);
+    try {a.click();} finally {a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+  }
+  async function batch() {
+    if(running)return;
+    const selected=docs().filter(a=>$('.mci-bf-item',a.parentElement)?.checked);
+    if(!selected.length)return;
+    const ref=reference();if(!ref){status('No policy or quote reference found. Use original links.');return;}
+    const names=uniqueNames(selected,ref), page=location.href;running=true;sync();let sent=0,failed=0;
+    try {
+      for(let i=0;i<selected.length;i++) {
+        const a=selected[i];if(location.href!==page||reference()!==ref||!a.isConnected){status('Page changed; batch stopped.');return;}
+        status('Downloading '+(i+1)+'/'+selected.length+': '+names[i]);mark(a,'…','#64748b');
+        try {const blob=await getPdf(a);if(location.href!==page||reference()!==ref||!a.isConnected){status('Page changed; batch stopped.');return;}save(blob,names[i]);sent++;mark(a,'✓ Sent to browser','#15803d');$('.mci-bf-item',a.parentElement).checked=false;}
+        catch(e){failed++;mark(a,'✗ '+e.message,'#b91c1c');}
+        await sleep(350);
       }
-      .mci-bf-toolbar input[type="checkbox"]{ width:16px; height:16px; }
-      .mci-bf-btn{
-        background:#16a34a; color:#fff;
-        border:1px solid rgba(0,0,0,.15);
-        border-radius:10px;
-        padding:8px 12px;
-        font-weight:900;
-        cursor:pointer;
-      }
-      .mci-bf-btn:disabled{ opacity:.55; cursor:not-allowed; }
-      .mci-bf-status{
-        font:12px/1.3 system-ui,Segoe UI,Arial;
-        color:#0f172a;
-        padding:6px 10px;
-        border-radius:8px;
-        background:#f1f5f9;
-        flex:1;
-        overflow:hidden;
-        white-space:nowrap;
-        text-overflow:ellipsis;
-      }
-      #documentsList li.mci-bf-row{
-        display:flex; align-items:center; gap:10px;
-        margin:6px 0;
-      }
-      #documentsList li.mci-bf-row input.mci-bf-item{
-        width:16px; height:16px;
-      }
-    `;
-    document.head.appendChild(st);
+      status('Done. '+sent+' sent to browser; '+failed+' failed.');
+    } finally {running=false;sync();}
   }
-
-  function setStatus(msg) {
-    var el = $('#mci_bf_status');
-    if (el) el.textContent = msg;
-  }
-
-  function getDocsList() {
-    return $('#documentsList');
-  }
-
-  function getAnchors() {
-    var ul = getDocsList();
-    if (!ul) return [];
-    return $all('li > a[href]', ul);
-  }
-
-  function injectCheckboxes() {
-    var ul = getDocsList();
-    if (!ul) return 0;
-
-    var items = $all('li', ul);
-    var injected = 0;
-
-    for (var i = 0; i < items.length; i++) {
-      var li = items[i];
-      if (li.getAttribute('data-mci-bf') === '1') continue;
-
-      var a = $('a[href]', li);
-      if (!a) continue;
-
-      li.setAttribute('data-mci-bf', '1');
-      li.classList.add('mci-bf-row');
-
-      // preserve anchor
-      li.innerHTML = '';
-      var cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.className = 'mci-bf-item';
-      li.appendChild(cb);
-      li.appendChild(a);
-
-      injected++;
+  function install() {
+    if(!list())return;
+    if(!$('#__mci_bf_style__')){
+      const st=document.createElement('style');st.id='__mci_bf_style__';st.textContent=`.mci-bf-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0 12px;padding:8px 10px;border:1px solid #ddd;border-radius:8px;background:#fff;max-width:980px}.mci-bf-toolbar label{display:flex;align-items:center;gap:5px;margin:0;cursor:pointer}.mci-bf-toolbar button{border:1px solid #bbb;border-radius:6px;padding:6px 10px;background:#fff;color:#222}.mci-bf-toolbar button#mci_bf_download{background:#168445;color:white;font-weight:700}.mci-bf-toolbar button:disabled{opacity:.55;cursor:not-allowed}.mci-bf-status{font:12px system-ui;flex:1;min-width:150px;overflow-wrap:anywhere}.mci-bf-row{display:flex;align-items:center;gap:8px;margin:6px 0!important}.mci-bf-item{width:16px;height:16px;margin:0!important;flex-shrink:0}.mci-bf-result{font:12px system-ui}`;document.head.append(st);
     }
-    return injected;
+    if(!document.getElementById(barId)){
+      const bar=document.createElement('div');bar.id=barId;bar.className='mci-bf-toolbar';bar.innerHTML=`<label><input id="mci_bf_select_all" type="checkbox"> Select All</label><button type="button" id="mci_bf_clear">Clear</button><button type="button" id="mci_bf_download">Download Selected (0)</button><span id="mci_bf_status" class="mci-bf-status" role="status">Ready.</span>`;list().before(bar);
+      $('#mci_bf_select_all').onchange=e=>{boxes().forEach(b=>b.checked=e.target.checked);sync();};
+      $('#mci_bf_clear').onclick=()=>{boxes().forEach(b=>b.checked=false);sync();};$('#mci_bf_download').onclick=batch;
+    }
+    for(const a of docs()){
+      const li=a.parentElement;if(li.dataset.mciBf==='1')continue;li.dataset.mciBf='1';li.classList.add('mci-bf-row');
+      const cb=document.createElement('input');cb.type='checkbox';cb.className='mci-bf-item';cb.setAttribute('aria-label','Select '+a.textContent.trim());cb.onchange=sync;li.insertBefore(cb,a);
+      a.addEventListener('click',()=>{const ref=reference();if(!ref)return;const name=filename(a,ref).slice(0,-4);try{GM_setClipboard(name,'text');status('Filename copied: '+name);}catch{status('Clipboard unavailable.');}},true);
+    }
+    sync();
   }
-
-  function injectToolbar() {
-    var ul = getDocsList();
-    if (!ul) return false;
-
-    if (document.getElementById(TOOLBAR_ID)) return true;
-
-    // place under the h3 if possible, otherwise right above the ul
-    var container = ul.closest('.agent-all-docs-responsive') || ul.parentElement;
-    var header = container ? $('h3', container) : null;
-
-    var bar = document.createElement('div');
-    bar.id = TOOLBAR_ID;
-    bar.className = 'mci-bf-toolbar';
-    bar.innerHTML = `
-      <label title="Toggle all file checkboxes">
-        <input id="mci_bf_select_all" type="checkbox" />
-        Select All
-      </label>
-      <button id="mci_bf_download" class="mci-bf-btn">Download Selected</button>
-      <div id="mci_bf_status" class="mci-bf-status">Ready.</div>
-    `;
-
-    if (header && header.nextSibling) {
-      header.parentNode.insertBefore(bar, header.nextSibling);
-    } else {
-      ul.parentNode.insertBefore(bar, ul);
-    }
-
-    // wire controls
-    $('#mci_bf_select_all').addEventListener('change', function () {
-      var checked = this.checked;
-      var cbs = $all('#documentsList input.mci-bf-item');
-      for (var i = 0; i < cbs.length; i++) cbs[i].checked = checked;
-      setStatus(checked ? ('Selected ' + cbs.length + ' file(s).') : 'None selected.');
-    });
-
-    $('#mci_bf_download').addEventListener('click', function () {
-      if (RUNNING) return;
-      downloadSelected();
-    });
-
-    return true;
-  }
-
-  async function downloadSelected() {
-    var ul = getDocsList();
-    if (!ul) {
-      setStatus('Documents list not found.');
-      return;
-    }
-
-    var rows = $all('li[data-mci-bf="1"]', ul);
-    var selected = [];
-    for (var i = 0; i < rows.length; i++) {
-      var cb = $('input.mci-bf-item', rows[i]);
-      var a = $('a[href]', rows[i]);
-      if (cb && cb.checked && a) selected.push(a);
-    }
-
-    if (!selected.length) {
-      setStatus('No files selected.');
-      return;
-    }
-
-    RUNNING = true;
-    $('#mci_bf_download').disabled = true;
-    setStatus('Starting downloads: ' + selected.length + ' file(s)â€¦');
-
-    // sequential clicks, slight delay between each
-    for (var j = 0; j < selected.length; j++) {
-      var a2 = selected[j];
-      var href = a2.href;
-
-      setStatus('(' + (j + 1) + '/' + selected.length + ') ' + (a2.textContent || 'Downloadingâ€¦'));
-
-      // Try to force download by programmatic click on a temp anchor
-      // (If server sends Content-Disposition: attachment, this will download)
-      var temp = document.createElement('a');
-      temp.href = href;
-      temp.target = '_blank'; // avoid navigating away
-      temp.rel = 'noopener noreferrer';
-      document.body.appendChild(temp);
-      temp.click();
-      temp.remove();
-
-      await sleep(1200); // adjust if generation is slow
-    }
-
-    setStatus('Done. Triggered ' + selected.length + ' download(s).');
-    $('#mci_bf_download').disabled = false;
-    RUNNING = false;
-  }
-
-  async function waitForDocsAndInject() {
-    ensureStyle();
-
-    // wait up to ~25 seconds for #documentsList to appear (SPA / delayed render)
-    var tries = 0;
-    while (tries < 50) {
-      var ul = getDocsList();
-      if (ul) break;
-      await sleep(500);
-      tries++;
-    }
-
-    var ul2 = getDocsList();
-    if (!ul2) {
-      // no popups; just quietly stop
-      console.warn('[MCI BeyondFloods] #documentsList not found (page may have different layout).');
-      return;
-    }
-
-    injectToolbar();
-    injectCheckboxes();
-    setStatus('Ready. Check files then click Download Selected.');
-  }
-
-  // Trigger from Master Menu event (what you already use)
-  window.addEventListener('mci:flood-beyond', function () {
-    waitForDocsAndInject();
-  });
-
-  // Optional: auto-inject if you load the docs page directly
-  // (comment this out if you only want master-menu trigger)
-  if (location.pathname.toLowerCase().indexOf('/public/') === 0 || $('#documentsList')) {
-    waitForDocsAndInject();
-  }
-
+  async function start(){if(waiting)return;waiting=true;try{for(let i=0;i<50&&!list();i++)await sleep(500);if(list())install();}finally{waiting=false;}}
+  window.addEventListener('mci:flood-beyond',start);
+  if(location.pathname.toLowerCase().startsWith('/public/')||list())start();
 })();
