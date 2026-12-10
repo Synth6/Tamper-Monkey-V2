@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Beyond Floods - MCI Enhanced Portal
 // @namespace    MCI
-// @version      0.2.8
+// @version      0.3.3
 // @description  Read-only customer and policy navigation for Beyond Floods and BillitNow.
 // @match        https://natgen.beyondfloods.com/Public/AgentDashboard*
 // @match        https://natgen.beyondfloods.com/Public/RetrieveQuote*
@@ -9,11 +9,13 @@
 // @match        https://www.billitnow.com/Apps/PolicyList.aspx*
 // @match        https://billitnow.com/Apps/PolicyList.aspx*
 // @grant        GM_xmlhttpRequest
+// @grant        GM_openInTab
+// @grant        unsafeWindow
 // @connect      billitnow.com
 // @connect      www.billitnow.com
-// @run-at       document-idle
 // @updateURL    https://raw.githubusercontent.com/Synth6/Tamper-Monkey-V2/main/Beyond%20Floods%20-%20MCI%20Enhanced%20Portal.user.js
 // @downloadURL  https://raw.githubusercontent.com/Synth6/Tamper-Monkey-V2/main/Beyond%20Floods%20-%20MCI%20Enhanced%20Portal.user.js
+// @run-at       document-idle
 // ==/UserScript==
 (() => {
   'use strict';
@@ -59,7 +61,7 @@
   function policies(doc,base){for(const t of doc.querySelectorAll('table')){const rows=[...t.rows];const h=rows.find(r=>{const a=[...r.cells].map(c=>clean(c.textContent).toLowerCase());return a.includes('policy')&&a.includes('policyholder')&&a.includes('effective date');});if(!h)continue;const ix=[...h.cells].map(c=>clean(c.textContent).toLowerCase());const get=(r,k)=>clean(r.cells[ix.indexOf(k)]?.textContent);return rows.slice(rows.indexOf(h)+1).flatMap(r=>{const p=get(r,'policy'),n=get(r,'policyholder');if(!/^\d[\d-]+$/.test(p)||!n)return [];const a=r.querySelector('a[href*="PolicyDetail.aspx"]'),c=r.querySelector('a[href*="EntityDetail.aspx"]');return [{name:n,policy:p,effective:get(r,'effective date'),expires:get(r,'expiration date'),premium:get(r,'total premium'),href:a&&safeLink(a.getAttribute('href'),base,['/apps/policydetail.aspx']),customer:c&&safeLink(c.getAttribute('href'),base,['/apps/entitydetail.aspx'])}];});}return null;}
   const dashboardAnchor=document.querySelector(isBF?'.instanda-main-content-container':'#content');if(!dashboardAnchor)return;
   const panel=el('section');panel.id='mci-bf-portal';const root=panel.attachShadow({mode:'open'});
-  root.innerHTML=`<style>:host{display:block;max-width:1400px;margin:16px auto;padding:0 12px;font:14px/1.45 system-ui,Segoe UI,sans-serif;color:#172b3b;text-align:left}*{box-sizing:border-box} .shell{background:#fff;border:1px solid #cdd9e3;border-radius:12px;overflow:hidden;box-shadow:0 4px 18px #1232}.head{background:#12374c;color:white;padding:15px 18px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}.head strong{font-size:19px}.head small{color:#d2e4ed}.spacer{flex:1}.body{padding:16px}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}button,a.btn{font:inherit;font-weight:600;border:1px solid #bccbd5;background:#fff;color:#18394d;padding:7px 12px;border-radius:6px;cursor:pointer;text-decoration:none;display:inline-block}button:hover,a.btn:hover{background:#eaf3f8}button:disabled{opacity:.5;cursor:default}.primary,.active{background:#176c86;color:white;border-color:#176c86}.primary:hover,.active:hover{background:#14596d}.head button{background:#fff;color:#12374c}input{font:inherit;border:1px solid #b9c9d4;border-radius:6px;padding:9px;min-width:180px;flex:1}.status{font-size:13px;color:#526674;margin:8px 0;white-space:pre-wrap}.error{color:#a52525}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;font:inherit}th,td{text-align:left;padding:9px 8px;border-bottom:1px solid #e0e7ec;white-space:nowrap}th{background:#eef4f7;color:#36536a}tbody tr:hover{background:#f5f9fb}td .btn,td button{padding:5px 8px;font-size:12px;margin-right:4px}.note{font-size:12px;color:#60717d;margin-top:12px}.hidden{display:none!important}.terms{padding:12px;background:#f0f6f8;white-space:normal}.term{display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:white;border:1px solid #cdd9e3;border-radius:7px;padding:12px;margin:6px 0}.term span{white-space:normal}.textlink{border:0;padding:0!important;color:#176c86;text-decoration:underline;background:transparent}.customerlink{color:#176c86;text-decoration:underline;font-weight:600}.customerlink:hover{color:#12374c}.customerlink:focus-visible{outline:2px solid #176c86;outline-offset:3px}.term .docs{background:#168445;color:white}.external::after{content:" ↗";font-size:.85em;opacity:.8}.term-info{flex:1;min-width:240px}.term-actions{display:flex;gap:6px;align-items:center;margin-left:auto;flex-shrink:0}.term-title{display:block;margin-bottom:3px}.term-status{font-weight:700}.term-status.issued{color:#168445}.term-status.cancelled{color:#b42323}.term-status.expired{color:#64748b}.term-status.other{color:#946200}.term-error{font-size:12px;color:#a52525;white-space:normal}</style><div class="shell"><div class="head"><strong>Beyond Floods · MCI</strong><small>Enhanced Portal v0.2.8</small><span class="spacer"></span><button id="original" type="button">Original View</button></div><div class="body" id="body"><div class="row" id="nav"></div><div class="row"><input id="filter" placeholder="Filter name, policy, city, state or ZIP…"><button id="refresh" type="button">Refresh</button><button id="cancel" type="button" disabled>Cancel</button></div><div id="status" class="status" role="status" aria-live="polite"></div><div class="tablewrap"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div><div class="note">Read-only navigation · Existing carrier login required · Records are held only in this page's memory. No background polling.</div></div></div>`;
+  root.innerHTML=`<style>:host{display:block;max-width:1400px;margin:16px auto;padding:0 12px;font:14px/1.45 system-ui,Segoe UI,sans-serif;color:#172b3b;text-align:left}*{box-sizing:border-box} .shell{background:#fff;border:1px solid #cdd9e3;border-radius:12px;overflow:hidden;box-shadow:0 4px 18px #1232}.head{background:#12374c;color:white;padding:15px 18px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}.head strong{font-size:19px}.head small{color:#d2e4ed}.spacer{flex:1}.body{padding:16px}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}button,a.btn{font:inherit;font-weight:600;border:1px solid #bccbd5;background:#fff;color:#18394d;padding:7px 12px;border-radius:6px;cursor:pointer;text-decoration:none;display:inline-block}button:hover,a.btn:hover{background:#eaf3f8}button:disabled{opacity:.5;cursor:default}.primary,.active{background:#176c86;color:white;border-color:#176c86}.primary:hover,.active:hover{background:#14596d}.head button{background:#fff;color:#12374c}input{font:inherit;border:1px solid #b9c9d4;border-radius:6px;padding:9px;min-width:180px;flex:1}.status{font-size:13px;color:#526674;margin:8px 0;white-space:pre-wrap}.error{color:#a52525}.connection{border:1px solid #e0c58a;background:#fffaf0;border-radius:7px;padding:12px;margin:8px 0;color:#563c13}.connection .row{margin:8px 0 0}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;font:inherit}th,td{text-align:left;padding:9px 8px;border-bottom:1px solid #e0e7ec;white-space:nowrap}th{background:#eef4f7;color:#36536a}tbody tr:hover{background:#f5f9fb}td .btn,td button{padding:5px 8px;font-size:12px;margin-right:4px}.note{font-size:12px;color:#60717d;margin-top:12px}.hidden{display:none!important}.terms{padding:12px;background:#f0f6f8;white-space:normal}.term{display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:white;border:1px solid #cdd9e3;border-radius:7px;padding:12px;margin:6px 0}.term span{white-space:normal}.textlink{border:0;padding:0!important;color:#176c86;text-decoration:underline;background:transparent}.customerlink{color:#176c86;text-decoration:underline;font-weight:600}.customerlink:hover{color:#12374c}.customerlink:focus-visible{outline:2px solid #176c86;outline-offset:3px}.term .docs{background:#168445;color:white}.external::after{content:" ↗";font-size:.85em;opacity:.8}.term-info{flex:1;min-width:240px}.term-actions{display:flex;gap:6px;align-items:center;margin-left:auto;flex-shrink:0}.term-title{display:block;margin-bottom:3px}.term-status{font-weight:700}.term-status.issued{color:#168445}.term-status.cancelled{color:#b42323}.term-status.expired{color:#64748b}.term-status.other{color:#946200}.term-error{font-size:12px;color:#a52525;white-space:normal}.loadbox{display:flex;align-items:center;justify-content:center;gap:12px;padding:22px 12px;background:#f5f9fb;border:1px solid #e0e7ec;border-radius:7px;margin:8px 0;color:#18394d}.loadbox.compact{justify-content:flex-start;padding:8px 12px}.loadspinner{width:26px;height:26px;flex:none;border:3px solid #d5e4eb;border-top-color:#176c86;border-radius:50%;animation:mci-spin .8s linear infinite}.loadbox.compact .loadspinner{width:19px;height:19px}.loadbox small{display:block;color:#526674}@keyframes mci-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.loadspinner{animation:none}}</style><div class="shell"><div class="head"><strong>Beyond Floods · MCI</strong><small>Enhanced Portal v0.3.3</small><span class="spacer"></span><button id="original" type="button">Original View</button></div><div class="body" id="body"><div class="row" id="nav"></div><div class="row"><input id="filter" placeholder="Filter name, policy, city, state or ZIP…"><button id="refresh" type="button">Refresh</button><button id="cancel" type="button" disabled>Cancel</button></div><div id="status" class="status" role="status" aria-live="polite"></div><div id="connection" class="connection hidden"><strong>BillitNow connection unavailable</strong><div id="connection-message" class="status"></div><div class="row" id="connection-actions"></div></div><div id="loading" class="loadbox hidden" role="status" aria-live="polite"><span class="loadspinner" aria-hidden="true"></span><div><strong id="loading-title"></strong><small id="loading-detail"></small></div></div><div id="tablewrap" class="tablewrap"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div><div class="note">Read-only navigation · Existing carrier login required · Records are held only in this page's memory. Automatic connection checks are limited to one recovery attempt per page.</div></div></div>`;
   const $=id=>root.getElementById(id);const btn=(label,fn)=>{const b=el('button',label);b.type='button';b.addEventListener('click',fn);return b;};
   function externalButton(label,fn){const b=btn(label,fn);b.classList.add('external');b.title='Open in new tab';return b;}
   function link(label,href){const a=el('a',label,'btn');a.href=href;a.target='_blank';a.rel='noopener noreferrer';a.classList.add('external');a.title='Open in new tab';return a;}
@@ -101,7 +103,93 @@
     }
   }
   $('original').onclick=()=>{original=!original;$('body').classList.toggle('hidden',original);$('original').textContent=original?'Enhanced View':'Original View';if(isBF)dashboardAnchor.classList.toggle('mci-bf-native',!original);for(const [e,display] of old)e.style.display=original?display:'none';};
-  function status(msg,error=false){$('status').textContent=msg;$('status').classList.toggle('error',error);}
+  let recoveryPending=false, recoveryAway=false;
+  let autoAttempted=false, autoActive=false, autoTimer=null, autoTab=null, autoDeadline=0;
+  let restoreBillingOpen=null;
+  function endAuto(){if(restoreBillingOpen){restoreBillingOpen();restoreBillingOpen=null;}autoActive=false;clearTimeout(autoTimer);autoTimer=null;if(autoTab){try{autoTab.close();}catch{}autoTab=null;}}
+  function scheduleAuto(){
+    if(!autoActive)return;
+    if(Date.now()>=autoDeadline){endAuto();connectionFailure('Automatic Billing connection could not be verified.');return;}
+    $('cancel').disabled=false;$('refresh').disabled=true;
+    status('Connecting to BillitNow automatically…');
+    autoTimer=setTimeout(()=>{autoTimer=null;if(autoActive)load(mode,true,true);},3000);
+  }
+  function startAuto(){
+    if(!isBF||autoAttempted)return false;
+    const a=document.getElementById('siteBillingLink');if(!a)return false;
+    autoAttempted=true;autoActive=true;autoDeadline=Date.now()+45000;
+    try{
+      // Keep the carrier's live authentication handler. Intercept only an actual
+      // HTTPS navigation to the known billing origins (or a named carrier launch).
+      const page=unsafeWindow;
+      const originalOpen=page.open;
+      const target=(a.getAttribute('target')||'BillItNow').toLowerCase();
+      
+      function candidate(raw,name){
+        if(!raw||typeof raw!=='string')return null;
+        let u;try{u=new URL(raw,location.href);}catch{return null;}
+        if(u.protocol!=='https:'||u.username||u.password)return null;
+        const named=String(name||'').toLowerCase()===target;
+        const billing=[BILL,'https://billitnow.com'].includes(u.origin);
+        // The actual carrier AJAX success handler calls window.open(response, "_blank") asynchronously.
+        return (billing&&(named||String(name||'').toLowerCase()==='_blank'))?u:null;
+      }
+      function background(u){
+        if(autoTab)return false;
+        try{const tab=GM_openInTab(u.href,{active:false,insert:true,setParent:true});if(!tab||typeof tab.close!=='function')return false;autoTab=tab;return true;}catch{return false;}
+      }
+      function intercepted(raw,name,...args){
+        const u=autoActive&&candidate(raw,name);
+        if(u&&background(u)){
+          // One navigation only; the original handler ignores the return value.
+          if(restoreBillingOpen){restoreBillingOpen();restoreBillingOpen=null;}
+          return null;
+        }
+        return Reflect.apply(originalOpen,this,[raw,name,...args]);
+      }
+      // If the click handler populates href, intercept its default link action
+      // after the handler runs. Never intercept form submissions or blank popups.
+      function afterClick(event){
+        if(!autoActive||event.defaultPrevented||!event.composedPath().includes(a))return;
+        const u=candidate(a.getAttribute('href'),a.getAttribute('target'));
+        if(u&&background(u))event.preventDefault();
+      }
+      // A deliberate manual Billing click takes precedence over automatic recovery.
+      function manualClick(event){if(event.isTrusted&&event.composedPath().includes(a)){endAuto();stop();recoveryPending=true;recoveryAway=false;status('Return here after Billing opens to retry the connection.');$('refresh').disabled=false;$('cancel').disabled=true;}}
+      page.open=intercepted;
+      if(page.open!==intercepted)throw Error('Could not intercept carrier navigation');
+      window.addEventListener('click',afterClick);
+      window.addEventListener('click',manualClick,true);
+      restoreBillingOpen=()=>{window.removeEventListener('click',afterClick);window.removeEventListener('click',manualClick,true);try{if(page.open===intercepted)page.open=originalOpen;}catch{}};
+      a.click();
+
+    }catch{if(!autoTab){endAuto();return false;}}
+    scheduleAuto();return true;
+  }
+  function clearRecovery(){endAuto();recoveryPending=false;recoveryAway=false;$('connection').classList.add('hidden');}
+  function openBilling(){endAuto();stop();const a=document.getElementById('siteBillingLink');if(!a){$('connection-message').textContent='Use the original carrier Billing menu to establish your session, then click Retry Connection.';return;}recoveryPending=true;recoveryAway=false;$('connection-message').textContent='Complete the carrier Billing connection, then return here. We will retry once when you return, or you can click Retry Connection.';try{a.click();}catch{recoveryPending=false;$('connection-message').textContent='Use the original Billing menu, then click Retry Connection.';}}
+  function connectionFailure(message){if(autoActive){scheduleAuto();return;}if(startAuto())return;status(message,true);$('connection-message').textContent=message+(isBF?' Open Billing through the carrier to establish or renew your session, then retry.':' Return to Beyond Floods and use its original Billing menu, then retry here.');$('connection').classList.remove('hidden');}
+  if(isBF)$('connection-actions').append(externalButton('Open Billing',openBilling));
+  else $('connection-actions').append(link('Beyond Floods Dashboard',BF+'/Public/AgentDashboard'));
+  $('connection-actions').append(btn('Retry Connection',()=>load(mode,true)));
+  function markAway(){if(recoveryPending)recoveryAway=true;}
+  function retryOnReturn(){if(recoveryPending&&recoveryAway&&!document.hidden&&document.hasFocus()){recoveryPending=false;recoveryAway=false;load(mode,true);}}
+  window.addEventListener('blur',markAway);window.addEventListener('focus',retryOnReturn);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)markAway();else retryOnReturn();});
+  function status(msg,error=false){
+    const connecting=!error&&msg.startsWith('Connecting to BillitNow');
+    const locations=!error&&msg.includes(' · Loading locations…');
+    const fetching=!error&&/^Loading (policies|customers) from BillitNow/.test(msg);
+    const busy=connecting||locations||fetching;
+    $('status').textContent=busy?(locations?msg.split(' · Loading locations…')[0]:''):msg;
+    $('status').classList.toggle('error',error);
+    $('loading-title').textContent=connecting?'Connecting to BillitNow…':locations?'Loading customer locations…':'Loading customers and policies…';
+    $('loading-detail').textContent=connecting?'Establishing your billing session automatically.':locations?'Retrieving locations for your policy records.':'Retrieving your agency records.';
+    $('loading').classList.toggle('hidden',!busy);
+    $('loading').classList.toggle('compact',records.length>0);
+    $('tablewrap').classList.toggle('hidden',busy&&!records.length);
+    $('tablewrap').setAttribute('aria-busy',String(busy));
+  }
   function nativeSearch(p){const url=new URL(BF+'/Public/RetrieveQuote');url.hash='mci-policy='+encodeURIComponent(p);window.open(url.href,'_blank','noopener');}
   function searchForm(doc){return [...doc.querySelectorAll('form[id^="searchForm"]')].find(f=>[...f.querySelectorAll('input[name$=".ParameterName"]')].some(x=>x.value==='NatGenPolicyNumber'));}
   function carrierURL(raw,path){try{const u=new URL(raw,BF);return u.origin===BF&&u.pathname.toLowerCase()===path.toLowerCase()?u:null;}catch{return null;}}
@@ -137,15 +225,15 @@
     const finish=(error,people)=>{if(thisGen!==generation)return;req=null;$('cancel').disabled=true;$('refresh').disabled=false;if(error){status(message+' · Locations unavailable: '+error);return;}records=mergeLocations(records,people);cache.set('policies',{records,time:Date.now()});render();const missing=records.filter(r=>!r.detail).length;status(message+(missing?' · '+missing+' location(s) unavailable':' · Locations loaded'));};
     try{req=GM_xmlhttpRequest({method:'GET',url,timeout:90000,onload:r=>{if(thisGen!==generation)return;try{if(r.status!==200)throw Error('HTTP '+r.status);const d=new DOMParser().parseFromString(r.responseText,'text/html');if(!safeLink(r.finalUrl||url,base,['/apps/entitylist.aspx'])||!/BeyondFloods/i.test(d.querySelector('#hylSignOut')?.getAttribute('href')||''))throw Error('unexpected carrier page');const people=customers(d,r.finalUrl||url);if(people===null)throw Error('customer list not found');finish(null,people);}catch(e){finish(e.message);}},onerror:()=>finish('network error'),ontimeout:()=>finish('request timed out'),onabort:()=>finish('cancelled')});}catch(e){finish(e.message);}
   }
-  function load(next,force=false){cancelTerms();expanded=null;stop();const started=performance.now();mode=next;records=[];render();const cached=cache.get(mode);if(cached&&!force&&Date.now()-cached.time<120000){records=cached.records;render();status(`${records.length} records · loaded ${new Date(cached.time).toLocaleTimeString()}`);return;}const thisGen=generation;const path=mode==='policies'?'/Apps/PolicyList.aspx':'/Apps/EntityList.aspx?EntityType=PHR';const base=isBF?BILL:location.origin;const url=base+path;const parse=mode==='policies'?policies:customers;
-    const accept=(doc,finalUrl)=>{if(!safeLink(finalUrl,base,[path.split('?')[0].toLowerCase()])||! /BeyondFloods/i.test(doc.querySelector('#hylSignOut')?.getAttribute('href')||''))throw Error('BillitNow session not available or unexpected page. Open Billing using the carrier menu, then retry.');const found=parse(doc,finalUrl);if(found===null)throw Error('Expected list not found. Use Original Policy List.');records=found;cache.set(mode,{records,time:Date.now()});render();const message=`${records.length} records loaded · ${new Date().toLocaleTimeString()} · current returned page only · ${((performance.now()-started)/1000).toFixed(1)} sec`;loadLocations(base,thisGen,message);};
+  function load(next,force=false,autoProbe=false){if(!autoProbe)clearRecovery();cancelTerms();expanded=null;stop();const started=performance.now();if(mode!==next)records=[];mode=next;render();const cached=cache.get(mode);if(cached&&!force&&Date.now()-cached.time<120000){records=cached.records;render();status(`${records.length} records · loaded ${new Date(cached.time).toLocaleTimeString()}`);return;}const thisGen=generation;const path=mode==='policies'?'/Apps/PolicyList.aspx':'/Apps/EntityList.aspx?EntityType=PHR';const base=isBF?BILL:location.origin;const url=base+path;const parse=mode==='policies'?policies:customers;
+    const accept=(doc,finalUrl)=>{if(!safeLink(finalUrl,base,[path.split('?')[0].toLowerCase()])||! /BeyondFloods/i.test(doc.querySelector('#hylSignOut')?.getAttribute('href')||''))throw Error('BillitNow session not available or unexpected page. Open Billing using the carrier menu, then retry.');const found=parse(doc,finalUrl);if(found===null)throw Error('Expected list not found. Use Original Policy List.');endAuto();records=found;cache.set(mode,{records,time:Date.now()});render();const message=`${records.length} records loaded · ${new Date().toLocaleTimeString()} · current returned page only · ${((performance.now()-started)/1000).toFixed(1)} sec`;loadLocations(base,thisGen,message);};
     if(!force&&!isBF&&location.pathname.toLowerCase()===path.split('?')[0].toLowerCase()){try{accept(document,location.href);return;}catch{}}
-    status('Loading '+mode+' from BillitNow… You can cancel if the site is slow.');$('cancel').disabled=false;$('refresh').disabled=true;
+    status(autoProbe?'Connecting to BillitNow automatically…':'Loading '+mode+' from BillitNow… You can cancel if the site is slow.');$('cancel').disabled=false;$('refresh').disabled=true;
     const finish=()=>{if(thisGen!==generation)return false;req=null;$('cancel').disabled=true;$('refresh').disabled=false;return true;};
-    try{req=GM_xmlhttpRequest({method:'GET',url,timeout:90000,onload:r=>{if(!finish())return;try{if(r.status!==200)throw Error('BillitNow returned HTTP '+r.status);accept(new DOMParser().parseFromString(r.responseText,'text/html'),r.finalUrl||url);}catch(e){status(e.message,true);}},onerror:()=>{if(finish())status('Could not reach BillitNow. Open Billing normally, then click Refresh.',true);},ontimeout:()=>{if(finish())status('BillitNow did not respond within 90 seconds. Click Refresh to retry.',true);},onabort:()=>{if(finish())status('Loading cancelled.');}});}catch(e){if(finish())status(e.message,true);}}
-  $('nav').append(btn('Export CSV',exportCSV));$('filter').oninput=render;$('refresh').onclick=()=>load(mode,true);$('cancel').onclick=()=>{stop();status(records.length?'Loading cancelled. Existing policy records retained; click Refresh to retry.':'Loading cancelled. Click Refresh to retry.');};
+    try{req=GM_xmlhttpRequest({method:'GET',url,timeout:autoProbe?Math.max(1,Math.min(8000,autoDeadline-Date.now())):15000,onload:r=>{if(!finish())return;try{if(r.status!==200)throw Error('BillitNow returned HTTP '+r.status);accept(new DOMParser().parseFromString(r.responseText,'text/html'),r.finalUrl||url);}catch(e){connectionFailure(e.message);}},onerror:()=>{if(finish())connectionFailure('Could not reach BillitNow.');},ontimeout:()=>{if(finish())connectionFailure('BillitNow did not respond in time.');},onabort:()=>{if(finish())status('Loading cancelled.');}});}catch(e){if(finish())connectionFailure(e.message);}}
+  $('nav').append(btn('Export CSV',exportCSV));$('filter').oninput=render;$('refresh').onclick=()=>load(mode,true);$('cancel').onclick=()=>{clearRecovery();stop();status(records.length?'Loading cancelled. Existing policy records retained; click Refresh to retry.':'Loading cancelled. Click Refresh to retry.');};
   dashboardAnchor.prepend(panel);
-  window.addEventListener('pagehide',()=>{stop();cancelTerms();termCache.clear();cachedSearchForm=null;expanded=null;cache.clear();records=[];});window.addEventListener('pageshow',e=>{if(e.persisted){render();status('Page restored. Click Refresh to load current records.');}});
+  window.addEventListener('pagehide',()=>{clearRecovery();stop();cancelTerms();termCache.clear();cachedSearchForm=null;expanded=null;cache.clear();records=[];});window.addEventListener('pageshow',e=>{if(e.persisted){render();status('Page restored. Click Refresh to load current records.');}});
   if(isBF&&location.hash.startsWith('#mci-policy=')){const p=decodeURIComponent(location.hash.slice(12));if(/^\d[\d-]+$/.test(p)){history.replaceState(null,'',location.pathname+location.search);const f=searchForm(document);const k=f&&[...f.querySelectorAll('input[name$=".ParameterName"]')].find(x=>x.value==='NatGenPolicyNumber');const field=k&&f.elements.namedItem(k.name.replace('.ParameterName','.ParameterValue'));if(field){field.value=p;document.querySelector('#agentSearchButton')?.click();$('original').click();return;}}}
   load('policies');
 })();
