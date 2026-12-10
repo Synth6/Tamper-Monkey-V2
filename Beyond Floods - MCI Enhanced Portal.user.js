@@ -12,6 +12,8 @@
 // @connect      billitnow.com
 // @connect      www.billitnow.com
 // @run-at       document-idle
+// @updateURL    https://raw.githubusercontent.com/Synth6/Tamper-Monkey-V2/main/Beyond%20Floods%20-%20MCI%20Enhanced%20Portal.user.js
+// @downloadURL  https://raw.githubusercontent.com/Synth6/Tamper-Monkey-V2/main/Beyond%20Floods%20-%20MCI%20Enhanced%20Portal.user.js
 // ==/UserScript==
 (() => {
   'use strict';
