@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Master Menu 2 (MCI)
 // @namespace    mci-tools
-// @version      6.0.19
+// @version      6.0.20
 // @description  MCI slide-out toolbox (config-driven UI). Easier to maintain + add buttons without bloating HTML.
 // @match        https://app.qqcatalyst.com/*
 // @match        https://*.qqcatalyst.com/*
@@ -70,7 +70,7 @@
   const IS_TORRENT = /torrentflood\.com/.test(HOST);
   const IS_BEYOND_HOST = /beyondfloods\.com/.test(HOST);
 
-  const IS_NFIP = IS_TORRENT && PATH.startsWith("/dashboard/agency");
+  const IS_NFIP = IS_TORRENT && (PATH.startsWith("/dashboard/agency") || /^\/policy\/(?:documents(?:\/|$)|documentmanageraudit(?:\/|$))/.test(PATH));
   const IS_BEYOND = IS_BEYOND_HOST || (IS_TORRENT && !IS_NFIP);
   const IS_ORION180 = /app\.orion180\.com/.test(HOST);
   const IS_RATE_BUREAU =
@@ -554,7 +554,7 @@
     } else if (IS_BEYOND) {
       trigger = function () { window.dispatchEvent(new CustomEvent("mci:flood-beyond")); };
     } else if (IS_NFIP) {
-      trigger = function () { window.dispatchEvent(new CustomEvent("mci:flood-nfip")); };
+      trigger = function () { if (getAutoFileDownloaderEnabled()) window.dispatchEvent(new CustomEvent("mci:flood-nfip", { detail: { automatic: true } })); };
     } else if (/ncjua-nciua\.org|ncjuanciua\.org/.test(HOST)) {
       trigger = function () { triggerFileDownloader("ncjua"); };
     } else if (/jsausa\.com/.test(HOST)) {
