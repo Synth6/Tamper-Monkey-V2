@@ -11,6 +11,8 @@
 // @grant        GM_setValue
 // @run-at       document-idle
 // @noframes
+// @updateURL    https://raw.githubusercontent.com/Synth6/Tamper-Monkey-V2/main/Erie_MCI_Tier_Rescore.user.js
+// @downloadURL  https://raw.githubusercontent.com/Synth6/Tamper-Monkey-V2/main/Erie_MCI_Tier_Rescore.user.js
 // ==/UserScript==
 (() => {
  'use strict';
