@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         MCI - QQ COI Exporter
 // @namespace    https://middlecreekins.com/
-// @version      1.1.0
+// @version      1.1.1
 // @description  Export current ACORD 25 certificate holder schedules from the QQ ACORD toolbar.
 // @match        https://app.qqcatalyst.com/*
 // @grant        none
 // @run-at       document-idle
 // @noframes
+// @updateURL    https://raw.githubusercontent.com/Synth6/Tamper-Monkey-V2/main/MCI%20-%20QQ%20COI%20Exporter.user.js
+// @downloadURL  https://raw.githubusercontent.com/Synth6/Tamper-Monkey-V2/main/MCI%20-%20QQ%20COI%20Exporter.user.js
 // ==/UserScript==
 (() => {
     'use strict';
