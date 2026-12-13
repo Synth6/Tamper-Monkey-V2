@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MCI - QQ COI Exporter
 // @namespace    https://middlecreekins.com/
-// @version      1.7.2
+// @version      1.7.3
 // @description  Export, compare and reconcile ACORD 25 certificate holders using QQ native controls.
 // @match        https://app.qqcatalyst.com/*
 // @grant        none
@@ -958,6 +958,30 @@
         };
     }
 
+    // Keep the export button out of the native toolbar's layout flow so it
+    // cannot increase its height. Anchor it beside the native list icon.
+    function alignExportButton(toolbar, button) {
+        if (getComputedStyle(toolbar).position === 'static') {
+            toolbar.style.position = 'relative';
+        }
+        const icon = toolbar.querySelector('img[alt="List View"]');
+        const bounds = toolbar.getBoundingClientRect();
+        const left = icon && icon.getClientRects().length
+            ? Math.max(8, icon.getBoundingClientRect().right - bounds.left - toolbar.clientLeft + 8)
+            : 8;
+        const position = `${Math.round(left)}px`;
+        if (button.style.left !== position) button.style.left = position;
+        // Avoid covering QQ's search control if the viewport becomes narrow.
+        const search = toolbar.querySelector('.SearchTextBox');
+        const available = search && search.getClientRects().length
+            ? Math.floor(search.getBoundingClientRect().left - bounds.left - toolbar.clientLeft - left - 8)
+            : Math.floor(toolbar.clientWidth - left - 8);
+        const width = `${Math.max(0, available)}px`;
+        if (button.style.maxWidth !== width) button.style.maxWidth = width;
+        const visibility = available < 24 ? 'hidden' : 'visible';
+        if (button.style.visibility !== visibility) button.style.visibility = visibility;
+    }
+
     let activeContext = null;
     function install() {
         installImporter();
@@ -968,6 +992,7 @@
         if (old && old.parentElement === ctx.toolbar) {
             if (old.disabled !== busy) old.disabled = busy;
             if (!busy && old.textContent !== 'Export CSV List') old.textContent = 'Export CSV List';
+            alignExportButton(ctx.toolbar, old);
             return;
         }
         old?.remove();
@@ -976,7 +1001,7 @@
         button.type = 'button';
         button.textContent = 'Export CSV List';
         button.title = 'Export editable ACORD 25 certificate holders to CSV (no PDFs generated)';
-        button.style.cssText = 'display:inline-block;vertical-align:middle;margin:0 8px;padding:3px 9px;background:#438b32;color:#fff;border:1px solid #367526;border-radius:3px;font:600 12px/16px Arial;cursor:pointer;';
+        button.style.cssText = 'position:absolute;top:50%;left:8px;transform:translateY(-50%);display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:24px;min-height:0;margin:0;padding:0 9px;background:#438b32;color:#fff;border:1px solid #367526;border-radius:3px;font:600 12px/16px Arial;cursor:pointer;white-space:nowrap;overflow:hidden;';
         button.disabled = busy;
         button.addEventListener('mouseenter', () => { if (!button.disabled) button.style.background = '#367526'; });
         button.addEventListener('mouseleave', () => { button.style.background = '#438b32'; });
@@ -989,6 +1014,7 @@
         const icon = ctx.toolbar.querySelector('img[alt="List View"]');
         if (icon) icon.after(button);
         else ctx.toolbar.prepend(button);
+        alignExportButton(ctx.toolbar, button);
     }
 
     function schedule() {
@@ -1000,5 +1026,6 @@
     new MutationObserver(schedule).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden']});
     window.addEventListener('hashchange', schedule);
     window.addEventListener('popstate', schedule);
+    window.addEventListener('resize', schedule);
     install();
 })();
