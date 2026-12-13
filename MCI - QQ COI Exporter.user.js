@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MCI - QQ COI Exporter
 // @namespace    https://middlecreekins.com/
-// @version      1.7.3
+// @version      1.7.4
 // @description  Export, compare and reconcile ACORD 25 certificate holders using QQ native controls.
 // @match        https://app.qqcatalyst.com/*
 // @grant        none
@@ -385,18 +385,19 @@
                 name=[name,...(attention<0?prefix:prefix.slice(0,attention))].join(' ');
                 line1=middle[street]; line2=[...(attention<0?[]:prefix.slice(attention)),...middle.slice(street+1)].join(' ');
             } else line1=middle.join(' ');
-            const policies=[], notes=[], endorsements=[]; let section='policies';
+            const policies=[], notes=[], endorsements=[], jobs=[]; let section='policies';
             for(const s of block.slice(b+1)) {
                 if(s==='Description of Operations'){section='remarks';continue;}
+                if(/^Jobs:?$/i.test(s)){section='jobs';continue;}
                 if(s==='Additional Insured Information'){section='endorsements';continue;}
                 if(section==='policies') {
                     const m=s.match(/^(.+?)\s+-\s+Effective:\s*(\d{2}\/\d{2}\/\d{4})\s+-\s+Expiration:\s*(\d{2}\/\d{2}\/\d{4})$/i);
-                    if(!m) throw Error(`Holder ${i+1}: unrecognized policy line.`);
+                    if(!m) throw Error(`Holder ${i+1}: unrecognized policy line: ${s.slice(0,180)}`);
                     policies.push({number:m[1],effective:m[2],expiration:m[3]});
-                } else (section==='remarks'?notes:endorsements).push(s);
+                } else (section==='remarks'?notes:section==='jobs'?jobs:endorsements).push(s);
             }
             if(!policies.length) throw Error(`Holder ${i+1}: no policies.`);
-            return {name,line1,line2,city:tail?.[1]||'',state:tail?.[2]||'',zip:tail?.[3]||'',email:'',remarks:notes.join(' '),raw,unresolved,policies,endorsements,docx:true};
+            return {name,line1,line2,city:tail?.[1]||'',state:tail?.[2]||'',zip:tail?.[3]||'',email:'',remarks:notes.join(' '),raw,unresolved,policies,endorsements,jobs,docx:true};
         });
         return {groups:new Map([['word',{label:insured+' — Word schedule',rows}]]),skipped:0,insured};
     }
@@ -824,6 +825,7 @@
                 if(item.docx) {
                     el('div',policyReview(ctx,item).join(' | '),detail).style.cssText='margin-top:8px;color:#475569;font-size:12px;';
                     if(item.endorsements.length) el('div','Additional insured information (review only): '+item.endorsements.join('; '),detail);
+                    if(item.jobs?.length) el('div','Jobs (review only; not imported automatically): '+item.jobs.join(' '),detail).style.cssText='margin-top:6px;color:#785200;overflow-wrap:anywhere;';
                     if(item.unresolved) el('div','Address needs manual correction before adding.',detail);
                 }
                 if (original || separate || adding) {
@@ -924,7 +926,7 @@
                 }
                 if (typeof window.jQuery !== 'function') throw Error('QQ jQuery is unavailable.');
                 if (insuredMismatch) warnings.push(`Confirm correct customer: Word insured ${insured}; QQ insured ${actualInsured || 'Unavailable'}; QQ customer ${customerName || 'Unavailable'}.`);
-                if (edits.some(e=>e.replacement.remarks!==e.original.remarks) || [...chosen,...edits.map(e=>e.item)].some(r=>r.docx && (r.endorsements.length || policyReview(ctx,r).some(p=>!p.endsWith('Term matches')) || /waiver|additional insured|cancellation/i.test(r.remarks))) ) warnings.push('Some policy terms or special conditions require review. No policy or endorsement indicators will be changed.');
+                if (edits.some(e=>e.replacement.remarks!==e.original.remarks) || [...chosen,...edits.map(e=>e.item)].some(r=>r.docx && (r.endorsements.length || r.jobs?.length || policyReview(ctx,r).some(p=>!p.endsWith('Term matches')) || /waiver|additional insured|cancellation/i.test(r.remarks))) ) warnings.push('Some policy terms or special conditions require review. No policy or endorsement indicators will be changed.');
                 if (!window.confirm([`Stage ${chosen.length} addition(s) and ${edits.length} update(s) on ${ctx.name}, ID ${ctx.id}? No automatic save.`, ...warnings].join('\n\n'))) return;
                 apply.disabled = true;
                 try {
