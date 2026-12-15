@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MCI - QQ COI Exporter
 // @namespace    https://middlecreekins.com/
-// @version      2.1.0
+// @version      2.1.1
 // @description  Export, review, create fillable PDFs, compare and reconcile ACORD 25 certificate holders using QQ native controls.
 // @match        https://app.qqcatalyst.com/*
 // @require      https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js
@@ -19,6 +19,7 @@
     // SHARED STATE AND HELPERS
     // ========================================================================
     const BUTTON_ID = 'mci-coi-export-list';
+    const EXPORTER_VERSION = '2.1.1';
     let busy = false;
     let controller = null;
     let scheduled = false;
@@ -100,6 +101,10 @@
     function filename(ctx, format) {
         const safe = ctx.customerName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 100).replace(/[. ]+$/, '') || `QQ ${ctx.customerId}`;
         const policy = ctx.policyId ? ` - Policy ${ctx.policyId}` : '';
+        if (format === 'json' && ctx.exportPurpose === 'customer_search') {
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+            return `QQ_COI_${ctx.customerId}_${safe.replace(/\s+/g, '_')}_${stamp}.json`;
+        }
         return `${safe} - QQ Certificate Holders${policy} - ${new Date().toISOString().slice(0,10)}.${format}`;
     }
 
@@ -236,9 +241,37 @@
     const cols = ['QQ ID','Customer / Form Name','ACORD Document ID','Policy Numbers','Holder ID','Holder Name','Address','Email','Description','Selected','Status', 'Address Line 1','Address Line 2','City','State','ZIP','Source'];
 
     function exportContent(ctx, records, issues, format) {
-        if (format === 'json') return JSON.stringify({schema: 'mci.qq.certificate-holders', schemaVersion: 1,
-            customerId: ctx.customerId, customerName: ctx.customerName, policyId: ctx.policyId,
-            exportedAt: new Date().toISOString(), scope: ctx.exportScope, complete: !issues.some(i => i.status !== 'EMPTY SCHEDULE - verified') && (!ctx.exportScope || ctx.exportScope.availableFormIds.length === ctx.exportScope.selectedFormIds.length), holders: records, issues}, null, 2);
+        if (format === 'json') {
+            // Keep the v1 fields intact; add explicit scope and per-form outcomes.
+            // The importer's snapshot timestamp is NOT a holder modification date.
+            const available = ctx.exportScope?.availableFormIds || [];
+            const selected = new Set(ctx.exportScope?.selectedFormIds || []);
+            const allSelected = available.length > 0 && selected.size === available.length
+                && available.every(id => selected.has(id));
+            const formResults = (ctx.availableExportForms || []).map(meta => {
+                const rows = records.filter(r => numericId(r.acordFormId) === meta.id);
+                const notices = issues.filter(i => numericId(i.acordFormId) === meta.id);
+                const problem = notices.some(i => i.status !== 'EMPTY SCHEDULE - verified');
+                const verifiedEmpty = !problem && !rows.length
+                    && notices.some(i => i.status === 'EMPTY SCHEDULE - verified');
+                const verified = !problem && rows.length > 0
+                    && rows.every(r => r.source === 'saved_acord' && r.status === 'OK' && numericId(r.holderId));
+                const status = !selected.has(meta.id) ? 'not_selected'
+                    : verified ? 'retrieved' : verifiedEmpty ? 'empty_verified'
+                    : rows.length ? 'fallback_unverified' : 'failed';
+                return {...meta, selected: selected.has(meta.id), status,
+                    holderCount: rows.length, complete: status === 'retrieved' || status === 'empty_verified',
+                    issues: notices};
+            });
+            const complete = allSelected && formResults.length === available.length
+                && formResults.every(f => f.complete) && !issues.some(i => i.status !== 'EMPTY SCHEDULE - verified');
+            return JSON.stringify({schema: 'mci.qq.certificate-holders', schemaVersion: 1,
+                exporterVersion: EXPORTER_VERSION, exportPurpose: ctx.exportPurpose || 'holder_review',
+                customerId: ctx.customerId, customerName: ctx.customerName, policyId: ctx.policyId,
+                exportedAt: new Date().toISOString(),
+                scope: {...ctx.exportScope, kind: ctx.policyId ? 'policy' : 'customer', allEditableFormsSelected: allSelected},
+                complete, formResults, holders: records, issues}, null, 2);
+        }
         const rows = [...records, ...issues].map(r => [ctx.customerId, r.formName, r.acordFormId, r.policyNumbers, r.holderId,
             r.name, r.address, r.email, r.remarks, r.selected, r.status, r.addressLine1, r.addressLine2, r.city, r.state, r.zip, r.source]);
         const quote = value => {
@@ -412,7 +445,7 @@
             <button data-reset>Reset Column Widths</button></div>
           <div class="review-bar"><input data-search placeholder="Search holders…" style="width:230px"><button data-all>Select all shown</button><button data-none>Deselect shown</button><span data-count></span></div>
           <div class="review-scroll"><table><colgroup>${Array.from({length:6},()=>'<col>').join('')}</colgroup><thead><tr><th></th><th data-sort="name">Holder ↕</th><th data-sort="address">Address ↕</th><th data-sort="email">Email ↕</th><th data-sort="remarks">Remarks ↕</th><th data-sort="acordFormId">Form ↕</th></tr></thead><tbody></tbody></table></div>
-          <div class="review-bar"><button data-pdf>Create Fillable PDF</button><button data-csv>Export CSV</button><button data-json>Export JSON</button><span style="margin-left:auto;color:#657460">Exports retain original QQ records</span><button data-close>Close</button></div>
+          <div class="review-bar"><button data-pdf>Create Fillable PDF</button><button data-csv>Export CSV</button><button data-json>Export for Customer Search</button><span style="margin-left:auto;color:#657460">Exports retain original QQ records</span><button data-close>Close</button></div>
           <div data-status role="status"></div></div>`;
         document.body.append(overlay);
         const $ = selector => overlay.querySelector(selector);
@@ -479,7 +512,17 @@
         $('[data-none]').onclick=()=>{visible().forEach(g=>setSelection(g.ids,false));render();};
         overlay.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>overlay.remove());
         $('[data-csv]').onclick=()=>downloadExport(ctx,records,issues,'csv');
-        $('[data-json]').onclick=()=>downloadExport(ctx,records,issues,'json');
+        // Database exports always use a fresh, full customer snapshot, not
+        // the currently filtered/selected PDF rows or a policy-only review.
+        $('[data-json]').title = 'Retrieve all editable ACORD 25 forms for this customer';
+        $('[data-json]').onclick = () => {
+            if (generating || busy) return;
+            if (ctx.policyId) { notify('Open the customer ACORD tab to export for Customer Search.', true); return; }
+            const button = document.getElementById(BUTTON_ID);
+            if (!button || !samePage(ctx)) { notify('Return to the customer ACORD tab and try again.', true); return; }
+            overlay.remove();
+            exportList(button, 'json');
+        };
         $('[data-pdf]').onclick=async()=>{
             const name=$('[data-name]').value.trim();if(!name){$('[data-status]').textContent='Enter the insured name.';return;}
             if (warnings.length && !confirm('Some selected forms could not be fully verified. Create a PDF from the available records anyway?')) return;
@@ -506,7 +549,11 @@
         const time = dotNet ? Number(dotNet[1]) : Date.parse(rawDate);
         return {id, name: clean(f.Name || f.Description || lines[1]) || `Form ${id}`,
             date: Number.isFinite(time) ? new Date(time).toLocaleDateString('en-US') : 'Unknown',
-            time: Number.isFinite(time) ? time : null, policies: clean(f.PolicyNumber)};
+            time: Number.isFinite(time) ? time : null, policies: clean(f.PolicyNumber),
+            formNumber: clean(f.FormNumber), locked: f.Locked === true || f.Locked === 'true',
+            createdOn: clean(f.CreatedOn || f.DateAdded || f.AddedOn || f.CreatedDate || displayedDate),
+            templateId: clean(row?.dataset.templateid || f.AcordTemplateID || f.TemplateID) || null,
+            primaryPolicyId: numericId(row?.dataset.policyid) || numericId(f.PolicyID) || numericId(f.PolicyId) || numericId(f.ParentPolicyID)};
     }
 
     function chooseExportForms(master, ctx, signal) {
@@ -563,6 +610,12 @@
         if (busy) return;
         const ctx = context();
         if (!ctx) { notify('Open the ACORD tab first.', true); return; }
+        if (format === 'json' && ctx.policyId) {
+            notify('Open the customer ACORD tab to export all master certificates for Customer Search.', true);
+            return;
+        }
+        ctx.exportPurpose = format === 'json' ? 'customer_search' : 'holder_review';
+        activeContext = ctx;
         let allowed;
         try {
             if (ctx.policyId) allowed = visibleMasters(ctx);
@@ -583,11 +636,16 @@
             if (allowed && (master.length !== allowed.size || [...allowed].some(id => !master.some(f => numericId(f.AcordFormID) === id)))) throw Error('Policy forms could not be verified. Refresh and try again.');
             if (!master.length) { notify('No editable ACORD 25 forms found.', true); return; }
             const availableForms = master.map(f => formMetadata(f, ctx));
-            button.textContent = 'Select forms…';
-            const chosenForms = await chooseExportForms(master, ctx, signal);
-            if (!chosenForms) return;
-            ensurePage();
-            master = chosenForms;
+            ctx.availableExportForms = availableForms;
+            if (format !== 'json') {
+                button.textContent = 'Select forms…';
+                const chosenForms = await chooseExportForms(master, ctx, signal);
+                if (!chosenForms) return;
+                ensurePage();
+                master = chosenForms;
+            }
+            // Customer Search always exports every eligible master form.
+            // Review/PDF and CSV retain their existing selection workflow.
             ctx.exportScope = {availableFormIds: availableForms.map(f=>f.id), selectedFormIds: master.map(f=>numericId(f.AcordFormID))};
             ctx.exportForms = master.map(f => formMetadata(f, ctx));
             const scoped = new Map(master.map(f => [numericId(f.AcordFormID), f]));
@@ -643,7 +701,12 @@
             const unique = [...new Map(records.map(r => [JSON.stringify(r), r])).values()];
             if (format === 'review') { showChecklistReview(ctx, unique, issues); return; }
             downloadExport(ctx, unique, issues, format);
-            notify(`${format.toUpperCase()} downloaded: ${unique.length} holder row(s), ${master.length} form(s).${issues.length ? '\n' + issues.length + ' review notice(s). Check export status.' : ''}`, issues.some(isRetrievalWarning));
+            if (format === 'json') {
+                const incomplete = !JSON.parse(exportContent(ctx, unique, issues, 'json')).complete;
+                notify(`Customer Search export downloaded: ${unique.length} holder row(s), ${master.length} form(s).${incomplete ? '\nIncomplete export — review the reported forms before importing.' : '\nAll eligible master forms retrieved or verified empty.'}`, incomplete);
+            } else {
+                notify(`${format.toUpperCase()} downloaded: ${unique.length} holder row(s), ${master.length} form(s).${issues.length ? '\n' + issues.length + ' review notice(s). Check export status.' : ''}`, issues.some(isRetrievalWarning));
+            }
         } catch (e) {
             notify(signal.aborted ? 'Export cancelled because the ACORD page changed.' : `Export stopped: ${e.message}`, true);
         } finally {
@@ -1510,7 +1573,7 @@
         for (const format of ['review', 'csv', 'json']) {
             const item = document.createElement('button');
             item.type = 'button';
-            item.textContent = format === 'review' ? 'Review / Create PDF' : 'Export ' + format.toUpperCase() + ' (.' + format + ')';
+            item.textContent = format === 'review' ? 'Review / Create PDF' : format === 'json' ? 'Export for Customer Search' : 'Export CSV (.csv)';
             item.style.cssText = 'display:block;width:100%;text-align:left;padding:7px 10px;border:0;background:white;color:#315d32;font:600 12px Arial;cursor:pointer;';
             item.onmouseenter = () => item.style.background = '#e3eee2';
             item.onmouseleave = () => item.style.background = 'white';
@@ -1558,7 +1621,7 @@
         button.id = BUTTON_ID;
         button.type = 'button';
         button.textContent = 'Export List ▾';
-        button.title = 'Export saved ACORD 25 certificate holders to CSV or JSON';
+        button.title = 'Review certificate holders, export CSV, or export all customer masters for Customer Search';
         button.setAttribute('aria-expanded', 'false');
         button.style.cssText = 'position:absolute;top:50%;left:8px;transform:translateY(-50%);display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:24px;min-height:0;margin:0;padding:0 9px;background:#438b32;color:#fff;border:1px solid #367526;border-radius:3px;font:600 12px/16px Arial;cursor:pointer;white-space:nowrap;overflow:hidden;';
         button.disabled = busy;
