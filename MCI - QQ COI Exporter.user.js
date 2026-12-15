@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MCI - QQ COI Exporter
 // @namespace    https://middlecreekins.com/
-// @version      1.7.4
+// @version      1.7.6
 // @description  Export, compare and reconcile ACORD 25 certificate holders using QQ native controls.
 // @match        https://app.qqcatalyst.com/*
 // @grant        none
@@ -13,6 +13,9 @@
 (() => {
     'use strict';
 
+    // ========================================================================
+    // SHARED STATE AND HELPERS
+    // ========================================================================
     const BUTTON_ID = 'mci-coi-export-list';
     let busy = false;
     let controller = null;
@@ -25,6 +28,9 @@
         return /^\d+$/.test(text) && Number.isSafeInteger(id) && id > 0 ? id : null;
     }
 
+    // ========================================================================
+    // CUSTOMER AND POLICY CONTEXT
+    // ========================================================================
     // The page dump contains two ToolBar IDs. Scope strictly to the editable
     // ACORD Forms list; the History toolbar must never receive this button.
     function context() {
@@ -67,6 +73,9 @@
         return ids;
     }
 
+    // ========================================================================
+    // NOTIFICATIONS AND PAGE GUARDS
+    // ========================================================================
     function notify(message, error = false) {
         let toast = document.getElementById('mci-coi-export-notice');
         if (!toast) {
@@ -86,12 +95,15 @@
         return current && current.customerId === ctx.customerId && current.policyId === ctx.policyId && current.list === ctx.list && current.path === ctx.path;
     }
 
-    function filename(ctx) {
+    function filename(ctx, format) {
         const safe = ctx.customerName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 100).replace(/[. ]+$/, '') || `QQ ${ctx.customerId}`;
         const policy = ctx.policyId ? ` - Policy ${ctx.policyId}` : '';
-        return `${safe} - QQ Certificate Holders${policy} - ${new Date().toISOString().slice(0,10)}.csv`;
+        return `${safe} - QQ Certificate Holders${policy} - ${new Date().toISOString().slice(0,10)}.${format}`;
     }
 
+    // ========================================================================
+    // QQ REQUESTS AND LEGACY HTML FALLBACK
+    // ========================================================================
     const pause = ms => new Promise(r=>setTimeout(r,ms));
     async function post(path, body, json, signal) {
       const r=await fetch(path,{method:'POST',credentials:'same-origin',signal,headers:{'Content-Type':json?'application/json; charset=UTF-8':'application/x-www-form-urlencoded; charset=UTF-8','X-Requested-With':'XMLHttpRequest'},body:json?JSON.stringify(body):new URLSearchParams(body)});
@@ -130,14 +142,120 @@
         return {holderID:n.value,holderName:name,address:get(spans[0]),email:get(box.querySelector('.email-indicator')),description:get(spans[1]),selected:n.checked?'Yes':'No'};
       });
     }
-    const cols=['QQ ID','Customer / Form Name','ACORD Document ID','Policy Numbers','Holder ID','Holder Name','Address','Email','Description','Selected','Status'];
-    function download(rows, filename){
-      const quote=v=>{let s=String(v??'');if(/^[\s]*[=+\-@]/.test(s)||/^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
-      const blob=new Blob(['\ufeff'+[cols,...rows].map(r=>r.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
-      const url=URL.createObjectURL(blob), a=document.createElement('a');a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);
+    // ========================================================================
+    // STRUCTURED EXPORT — saved holder data from editable ACORD forms
+    // ========================================================================
+    const REMARK_KEY = 'CertificateOfLiabilityInsurance_ACORDForm_RemarkText_A';
+    const ACORD25_TEMPLATE = 'b959b2fc-14a9-4036-af36-5c9cd1fc8727';
+    const clean = value => String(value ?? '').trim();
+
+    function structuredHolder(holder, f) {
+        let data = holder.Data;
+        if (typeof data === 'string') data = data.trim() ? JSON.parse(data) : null;
+        const remarks = (data?.Pages || []).flatMap(page => page.Fields || [])
+            .filter(field => field.Key === REMARK_KEY).map(field => clean(field.Value)).filter(Boolean);
+        const r = {
+            acordFormId: numericId(f.AcordFormID), formName: clean(f.Name || f.Description),
+            policyNumbers: clean(f.PolicyNumber), holderId: numericId(holder.LossPayeeID ?? holder.AcordLossPayeeID),
+            name: clean(holder.Name), addressLine1: clean(holder.AddressLine1 ?? holder.Line1),
+            addressLine2: clean(holder.AddressLine2 ?? holder.Line2), city: clean(holder.City),
+            state: clean(holder.State), zip: clean(holder.Zip), email: clean(holder.Email),
+            remarks: [...new Set(remarks)].join('\n') || clean(holder.AcordDescription ?? holder.DescriptionOp),
+            source: 'saved_acord', status: 'OK', selected: ''
+        };
+        if (!r.name || !r.holderId) throw Error('Unrecognized saved holder record.');
+        r.address = [r.addressLine1, r.addressLine2, [r.city, [r.state, r.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join('\n');
+        return r;
     }
 
-    async function exportList(button) {
+    async function savedSchedule(f, ctx, signal) {
+        // QQ initializes lossPayeeList from this embedded JSON. Read it without
+        // opening a visible tab, executing page scripts or changing a holder.
+        const id = numericId(f.AcordFormID);
+        const row = [...ctx.list.querySelectorAll('.AcordItemRow')].find(r => numericId(r.dataset.acordformid) === id);
+        const policyId = numericId(f.PolicyID ?? f.PolicyId ?? f.ParentPolicyID ?? row?.dataset.policyid) || ctx.policyId;
+        const template = clean(f.AcordTemplateID ?? f.TemplateID ?? row?.dataset.templateid) || ACORD25_TEMPLATE;
+        const query = new URLSearchParams({NewAcord: 'false', ContactID: String(ctx.customerId), PolicyID: String(policyId || 0), acordFormId: String(id), TemplateID: template, StackTargetID: ''});
+        const response = await fetch('/AcordForms/Acord/OpenForm?' + query, {credentials: 'same-origin', redirect: 'error', signal});
+        if (!response.ok) throw Error('ACORD page HTTP ' + response.status);
+        const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+        const main = doc.querySelector('#main.acord-main');
+        const form = doc.querySelector('#acordFormContainer .parentAcordForm') || doc.querySelector('.parentAcordForm');
+        if (numericId(main?.dataset.contactid) !== ctx.customerId || numericId(form?.dataset.formid) !== id || form.querySelector('.divAcordMain')?.dataset.formid !== '25') {
+            throw Error('ACORD page/customer identity not verified.');
+        }
+        const raw = doc.querySelector('#acord-losspayees')?.getAttribute('data-losspayees');
+        if (!raw) throw Error('Embedded holder data not found.');
+        const data = JSON.parse(raw);
+        if (!Array.isArray(data.Items)) throw Error('Unexpected saved holder list.');
+        return data.Items.map(h => structuredHolder(h, f));
+    }
+
+    // The import-list endpoint returns OTHER forms, not the requested form.
+    // Use only verified in-scope ACORD categories; never import global contacts
+    // or policy additional interests as if they were saved certificate holders.
+    function otherSchedules(response, allowed, currentId) {
+        if (!Array.isArray(response?.Categories) || !Array.isArray(response?.LossPayees)) throw Error('Unexpected import list.');
+        const result = new Map();
+        for (const category of response.Categories) {
+            const id = numericId(category.AcordFormID);
+            if (!id || id === currentId || !allowed.has(id) || ['0','1'].includes(String(category.ImportSourceID))) continue;
+            const rows = response.LossPayees.filter(h => numericId(h.AcordFormID) === id && String(h.ImportSource) === String(category.ImportSourceID));
+            // An empty category is not sufficient evidence of a complete list.
+            if (rows.length) result.set(id, rows.map(h => structuredHolder(h, allowed.get(id))));
+        }
+        return result;
+    }
+
+    async function recoverSchedules(f, ctx, allowed, signal) {
+        const id = numericId(f.AcordFormID);
+        const row = [...ctx.list.querySelectorAll('.AcordItemRow')].find(r => numericId(r.dataset.acordformid) === id);
+        const policy = numericId(f.PolicyID ?? f.PolicyId ?? f.ParentPolicyID ?? row?.dataset.policyid);
+        // Only use the request when the primary policy is known. The direct
+        // saved schedule remains authoritative; this is a fallback for peers.
+        if (!policy) return new Map();
+        const response = await post('/AcordForms/Acord/GetLossPayeeImportList', {
+            templateID: ACORD25_TEMPLATE, parentPolicyID: policy, relatedPolicyLineIDs: [], AcordFormID: id, CustomerID: ctx.customerId
+        }, true, signal);
+        return otherSchedules(response, allowed, id);
+    }
+
+    // ========================================================================
+    // EXPORT FORMATS — compatible CSV and versioned JSON
+    // ========================================================================
+    const cols = ['QQ ID','Customer / Form Name','ACORD Document ID','Policy Numbers','Holder ID','Holder Name','Address','Email','Description','Selected','Status', 'Address Line 1','Address Line 2','City','State','ZIP','Source'];
+
+    function exportContent(ctx, records, issues, format) {
+        if (format === 'json') return JSON.stringify({schema: 'mci.qq.certificate-holders', schemaVersion: 1,
+            customerId: ctx.customerId, customerName: ctx.customerName, policyId: ctx.policyId,
+            exportedAt: new Date().toISOString(), complete: !issues.some(i => i.status !== 'EMPTY SCHEDULE - review'), holders: records, issues}, null, 2);
+        const rows = [...records, ...issues].map(r => [ctx.customerId, r.formName, r.acordFormId, r.policyNumbers, r.holderId,
+            r.name, r.address, r.email, r.remarks, r.selected, r.status, r.addressLine1, r.addressLine2, r.city, r.state, r.zip, r.source]);
+        const quote = value => {
+            let text = String(value ?? '');
+            if (/^[\s]*[=+\-@]/.test(text) || /^[\t\r\n]/.test(text)) text = "'" + text;
+            return '"' + text.replace(/"/g, '""') + '"';
+        };
+        return '\ufeff' + [cols, ...rows].map(row => row.map(quote).join(',')).join('\r\n');
+    }
+
+    function downloadExport(ctx, records, issues, format) {
+        const content = exportContent(ctx, records, issues, format);
+        const type = format === 'json' ? 'application/json' : 'text/csv';
+        const url = URL.createObjectURL(new Blob([content], {type: type + ';charset=utf-8'}));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename(ctx, format);
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 3000);
+    }
+
+    // ========================================================================
+    // EXPORT WORKFLOW — shared by both file formats
+    // ========================================================================
+    async function exportList(button, format) {
         if (busy) return;
         const ctx = context();
         if (!ctx) { notify('Open the ACORD tab first.', true); return; }
@@ -149,51 +267,73 @@
         busy = true;
         controller = new AbortController();
         const signal = controller.signal;
-        const rows = [];
-        let count = 0, errors = 0;
+        const records = [], issues = [], failed = new Map();
+        const byForm = new Map();
+        const ensurePage = () => { if (signal.aborted || !samePage(ctx)) throw Error('Page changed; export cancelled.'); };
         button.disabled = true;
         button.textContent = 'Loading forms…';
         try {
             const list = await forms(ctx.customerId, signal);
-            if (!samePage(ctx)) throw Error('Page changed; export cancelled.');
+            ensurePage();
             const master = list.filter(f => String(f.FormNumber) === '25' && (f.Locked === false || f.Locked === 'false') && (!allowed || allowed.has(numericId(f.AcordFormID))));
-            if (allowed && (master.length !== allowed.size || [...allowed].some(id => !master.some(f => numericId(f.AcordFormID) === id)))) {
-                throw Error('The current policy forms could not be verified against the customer form list. Refresh and try again.');
-            }
+            if (allowed && (master.length !== allowed.size || [...allowed].some(id => !master.some(f => numericId(f.AcordFormID) === id)))) throw Error('Policy forms could not be verified. Refresh and try again.');
             if (!master.length) { notify('No editable ACORD 25 forms found.', true); return; }
+            const scoped = new Map(master.map(f => [numericId(f.AcordFormID), f]));
             for (let i = 0; i < master.length; i++) {
-                if (signal.aborted || !samePage(ctx)) throw Error('Page changed; export cancelled.');
-                const f = master[i];
+                ensurePage();
+                const f = master[i], id = numericId(f.AcordFormID);
                 button.textContent = `Exporting ${i + 1}/${master.length}…`;
-                const prefix = [ctx.customerId, f.Name, f.AcordFormID, f.PolicyNumber];
-                try {
-                    const hs = await holders(f, signal);
-                    if (!hs.length) rows.push([...prefix, '', '', '', '', '', '', 'EMPTY SCHEDULE - review']);
-                    for (const h of hs) {
-                        rows.push([...prefix, h.holderID, h.holderName, h.address, h.email, h.description, h.selected, 'OK']);
-                        count++;
-                    }
-                } catch (e) {
-                    if (signal.aborted) throw e;
-                    errors++;
-                    rows.push([...prefix, '', '', '', '', '', '', 'ERROR: ' + e.message]);
-                }
-                await pause(150);
+                try { byForm.set(id, await savedSchedule(f, ctx, signal)); }
+                catch (e) { ensurePage(); failed.set(id, e.message); }
             }
-            if (signal.aborted || !samePage(ctx)) throw Error('Page changed; export cancelled.');
-            download(rows, filename(ctx));
-            notify(`CSV downloaded: ${count} holder row(s), ${master.length} form(s).${errors ? `\n${errors} form error(s). Review non-OK rows.` : ''}`, errors > 0);
+            // If embedded JSON could not be read, try the verified import-list
+            // endpoint for other forms before falling back to the old HTML list.
+            if (failed.size && master.length > 1) {
+                for (const f of master) {
+                    ensurePage();
+                    try {
+                        const recovered = await recoverSchedules(f, ctx, scoped, signal);
+                        for (const [id, rows] of recovered) if (failed.has(id)) { byForm.set(id, rows); failed.delete(id); }
+                    } catch (e) { ensurePage(); }
+                    if (!failed.size) break;
+                }
+            }
+            for (const f of master) {
+                ensurePage();
+                const id = numericId(f.AcordFormID);
+                const base = {acordFormId: id, formName: clean(f.Name || f.Description), policyNumbers: clean(f.PolicyNumber)};
+                if (failed.has(id)) {
+                    try {
+                        const fallback = await holders(f, signal);
+                        byForm.set(id, fallback.map(h => ({...base, holderId: h.holderID, name: h.holderName, address: h.address, email: h.email, remarks: h.description, selected: h.selected, source: 'legacy_html', status: 'OK', addressLine1: '', addressLine2: '', city: '', state: '', zip: ''})));
+                        issues.push({...base, status: 'REVIEW - HTML fallback; structured address not available', source: 'legacy_html'});
+                    } catch (e) { ensurePage(); issues.push({...base, status: 'ERROR: ' + failed.get(id) + '; fallback: ' + e.message}); }
+                }
+                const rows = byForm.get(id);
+                if (rows && !rows.length) issues.push({...base, status: 'EMPTY SCHEDULE - review'});
+                if (rows) records.push(...rows);
+            }
+            ensurePage();
+            // Keep distinct saved source records for review, including different
+            // remarks for the same location. Only exact repeats of a source ID
+            // and identical contents can be safely dropped at export time.
+            const unique = [...new Map(records.map(r => [JSON.stringify(r), r])).values()];
+            downloadExport(ctx, unique, issues, format);
+            notify(`${format.toUpperCase()} downloaded: ${unique.length} holder row(s), ${master.length} form(s).${issues.length ? '\n' + issues.length + ' review notice(s). Check export status.' : ''}`, issues.length > 0);
         } catch (e) {
             notify(signal.aborted ? 'Export cancelled because the ACORD page changed.' : `Export stopped: ${e.message}`, true);
         } finally {
             busy = false;
             controller = null;
             button.disabled = false;
-            button.textContent = 'Export CSV List';
+            button.textContent = 'Export List ▾';
             schedule();
         }
     }
 
+    // ========================================================================
+    // NATIVE QQ HOLDER EDITOR AND VALIDATION
+    // ========================================================================
     // Import only through QQ's native ACORD 25 holder editor. No save requests.
     const FIELD_MAP = {
         name: '.holder-name input', line1: '.holder-line1 input',
@@ -263,6 +403,9 @@
         if (original) original.click();
         return result;
     }
+    // ========================================================================
+    // CSV IMPORT
+    // ========================================================================
     function parseCSV(text) {
         const rows = []; let row = [], field = '', quoted = false, closed = false;
         text = text.replace(/^\uFEFF/, '');
@@ -316,6 +459,9 @@
         if (!groups.size) throw Error('No usable holder rows.');
         return {groups, skipped};
     }
+    // ========================================================================
+    // ERIE WORD SCHEDULE IMPORT
+    // ========================================================================
     // Read only the Word document body from the ZIP package, locally in Chrome.
     async function readDocx(file) {
         const bytes = new Uint8Array(await file.arrayBuffer());
@@ -401,6 +547,9 @@
         });
         return {groups:new Map([['word',{label:insured+' — Word schedule',rows}]]),skipped:0,insured};
     }
+    // ========================================================================
+    // POLICY REVIEW AND MATCHING
+    // ========================================================================
     function policyReview(ctx, item) {
         const key=s=>String(s||'').replace(/[^a-z0-9]/gi,'').toUpperCase();
         const date=s=>String(s||'').trim().replace(/\b0(\d)/g,'$1');
@@ -455,6 +604,9 @@
         return status==='Missing' || (status==='Different address' && item.confirmAddress===true) ||
             (status==='Review' && item.confirmSeparate===true && candidatesFor(item,existing).every(e=>e.line1 && e.city && e.zip && addressKey(e)!==addressKey(item)));
     }
+    // ========================================================================
+    // NATIVE QQ STAGING
+    // ========================================================================
     function appendNative(ctx, item) {
         assertEditor(ctx);
         const before = liveHolders(ctx);
@@ -493,6 +645,9 @@
         const after = liveHolders(ctx);
         if (after.length!==before.length || after.some((r,i)=>snapshotKey(r)!==snapshotKey(i===index?replacement:before[i]))) throw Error('QQ edit verification failed. Cancel the QQ holder popup to discard staged changes.');
     }
+    // ========================================================================
+    // IMPORT COMPARISON UI
+    // ========================================================================
     async function showImport(ctx, source) {
         const {groups, skipped, insured} = source;
         assertEditor(ctx);
@@ -939,6 +1094,9 @@
             } catch(e) { msg.textContent = e.message; msg.style.color = '#a83232'; }
         };
     }
+    // ========================================================================
+    // INSTALL IMPORT BUTTON
+    // ========================================================================
     function installImporter() {
         const ctx = editorContext();
         if (!ctx) { if (importPanel) { importPanel.remove(); importPanel = null; } return; }
@@ -960,6 +1118,9 @@
         };
     }
 
+    // ========================================================================
+    // TOOLBAR POSITIONING
+    // ========================================================================
     // Keep the export button out of the native toolbar's layout flow so it
     // cannot increase its height. Anchor it beside the native list icon.
     function alignExportButton(toolbar, button) {
@@ -984,25 +1145,78 @@
         if (button.style.visibility !== visibility) button.style.visibility = visibility;
     }
 
+    // ========================================================================
+    // EXPORT FORMAT MENU — one toolbar button, no editor export button
+    // ========================================================================
+    let exportMenu = null;
+    function closeExportMenu() {
+        if (!exportMenu) return;
+        exportMenu.remove();
+        exportMenu = null;
+        document.getElementById(BUTTON_ID)?.setAttribute('aria-expanded', 'false');
+    }
+
+    function showExportMenu(button) {
+        if (exportMenu) { closeExportMenu(); return; }
+        if (busy || !context()) return;
+        const bounds = button.getBoundingClientRect();
+        const menu = document.createElement('div');
+        menu.setAttribute('role', 'group');
+        menu.setAttribute('aria-label', 'Export format');
+        menu.style.cssText = `position:fixed;z-index:2147483645;left:${Math.max(4, Math.min(bounds.left, innerWidth - 150))}px;top:${bounds.bottom + 4}px;min-width:140px;padding:4px;background:white;border:1px solid #aab5a8;border-radius:4px;box-shadow:0 3px 12px #0004;`;
+        for (const format of ['csv', 'json']) {
+            const item = document.createElement('button');
+            item.type = 'button';
+            item.textContent = 'Export ' + format.toUpperCase() + ' (.' + format + ')';
+            item.style.cssText = 'display:block;width:100%;text-align:left;padding:7px 10px;border:0;background:white;color:#315d32;font:600 12px Arial;cursor:pointer;';
+            item.onmouseenter = () => item.style.background = '#e3eee2';
+            item.onmouseleave = () => item.style.background = 'white';
+            item.onclick = event => {
+                event.preventDefault(); event.stopPropagation();
+                closeExportMenu();
+                activeContext = context();
+                exportList(button, format);
+            };
+            menu.append(item);
+        }
+        exportMenu = menu;
+        document.body.append(menu);
+        button.setAttribute('aria-expanded', 'true');
+        menu.querySelector('button').focus();
+    }
+    document.addEventListener('click', event => {
+        if (exportMenu && !exportMenu.contains(event.target) && !document.getElementById(BUTTON_ID)?.contains(event.target)) closeExportMenu();
+    }, true);
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && exportMenu) { closeExportMenu(); document.getElementById(BUTTON_ID)?.focus(); }
+    });
+    window.addEventListener('scroll', closeExportMenu, true);
+    window.addEventListener('resize', closeExportMenu);
+
+    // ========================================================================
+    // SCRIPT LIFECYCLE AND TOOLBAR INSTALLATION
+    // ========================================================================
     let activeContext = null;
     function install() {
         installImporter();
         const ctx = context();
         const old = document.getElementById(BUTTON_ID);
         if (busy && activeContext && !samePage(activeContext)) controller?.abort();
-        if (!ctx) { old?.remove(); return; }
+        if (!ctx) { closeExportMenu(); old?.remove(); return; }
         if (old && old.parentElement === ctx.toolbar) {
             if (old.disabled !== busy) old.disabled = busy;
-            if (!busy && old.textContent !== 'Export CSV List') old.textContent = 'Export CSV List';
+            if (!busy && old.textContent !== 'Export List ▾') old.textContent = 'Export List ▾';
             alignExportButton(ctx.toolbar, old);
             return;
         }
+        closeExportMenu();
         old?.remove();
         const button = document.createElement('button');
         button.id = BUTTON_ID;
         button.type = 'button';
-        button.textContent = 'Export CSV List';
-        button.title = 'Export editable ACORD 25 certificate holders to CSV (no PDFs generated)';
+        button.textContent = 'Export List ▾';
+        button.title = 'Export saved ACORD 25 certificate holders to CSV or JSON';
+        button.setAttribute('aria-expanded', 'false');
         button.style.cssText = 'position:absolute;top:50%;left:8px;transform:translateY(-50%);display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:24px;min-height:0;margin:0;padding:0 9px;background:#438b32;color:#fff;border:1px solid #367526;border-radius:3px;font:600 12px/16px Arial;cursor:pointer;white-space:nowrap;overflow:hidden;';
         button.disabled = busy;
         button.addEventListener('mouseenter', () => { if (!button.disabled) button.style.background = '#367526'; });
@@ -1010,8 +1224,7 @@
         button.addEventListener('click', event => {
             event.preventDefault();
             event.stopPropagation();
-            activeContext = context();
-            exportList(button);
+            showExportMenu(button);
         });
         const icon = ctx.toolbar.querySelector('img[alt="List View"]');
         if (icon) icon.after(button);
