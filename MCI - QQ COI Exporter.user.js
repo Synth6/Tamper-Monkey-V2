@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MCI - QQ COI Exporter
 // @namespace    https://middlecreekins.com/
-// @version      2.1.1
+// @version      2.1.2
 // @description  Export, review, create fillable PDFs, compare and reconcile ACORD 25 certificate holders using QQ native controls.
 // @match        https://app.qqcatalyst.com/*
 // @require      https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js
@@ -19,7 +19,7 @@
     // SHARED STATE AND HELPERS
     // ========================================================================
     const BUTTON_ID = 'mci-coi-export-list';
-    const EXPORTER_VERSION = '2.1.1';
+    const EXPORTER_VERSION = '2.1.2';
     let busy = false;
     let controller = null;
     let scheduled = false;
@@ -50,6 +50,26 @@
         const customerName = (policy ? document.querySelector('#SummaryTitle a[href*="/Contacts/"]')?.textContent : null)
             || document.title.split(' - ')[0].split(' | ')[0] || `QQ ${customerId}`;
         return {customerId, policyId, customerName: customerName.trim(), list, toolbar, path: location.pathname};
+    }
+
+    // Navigate only to the customer tied to the current policy.
+    function customerAcordUrl(ctx) {
+        if (!ctx?.policyId || !numericId(ctx.customerId)) return null;
+        const link = document.querySelector('#SummaryTitle a[href*="/Contacts/"]');
+        if (link) {
+            const url = new URL(link.getAttribute('href'), location.href);
+            const match = url.pathname.match(/^\/Contacts\/CommercialCustomer\/Details\/(\d+)\/?$/i);
+            if (url.origin !== location.origin || !match || numericId(match[1]) !== ctx.customerId) return null;
+        }
+        return new URL(`/Contacts/CommercialCustomer/Details/${ctx.customerId}#tabs=AcordForms`, location.origin).href;
+    }
+
+    function goToCustomerAcord(ctx) {
+        if (busy || !samePage(ctx)) return;
+        const url = customerAcordUrl(ctx);
+        if (!url) { notify('Could not confirm the customer link. Open the customer record manually.', true); return; }
+        closeExportMenu();
+        location.assign(url);
     }
 
     function visibleMasters(ctx) {
@@ -515,9 +535,10 @@
         // Database exports always use a fresh, full customer snapshot, not
         // the currently filtered/selected PDF rows or a policy-only review.
         $('[data-json]').title = 'Retrieve all editable ACORD 25 forms for this customer';
+        if (ctx.policyId) $('[data-json]').textContent = 'Go to Customer ACORD';
         $('[data-json]').onclick = () => {
             if (generating || busy) return;
-            if (ctx.policyId) { notify('Open the customer ACORD tab to export for Customer Search.', true); return; }
+            if (ctx.policyId) { goToCustomerAcord(ctx); return; }
             const button = document.getElementById(BUTTON_ID);
             if (!button || !samePage(ctx)) { notify('Return to the customer ACORD tab and try again.', true); return; }
             overlay.remove();
@@ -611,7 +632,7 @@
         const ctx = context();
         if (!ctx) { notify('Open the ACORD tab first.', true); return; }
         if (format === 'json' && ctx.policyId) {
-            notify('Open the customer ACORD tab to export all master certificates for Customer Search.', true);
+            goToCustomerAcord(ctx);
             return;
         }
         ctx.exportPurpose = format === 'json' ? 'customer_search' : 'holder_review';
@@ -1564,7 +1585,8 @@
 
     function showExportMenu(button) {
         if (exportMenu) { closeExportMenu(); return; }
-        if (busy || !context()) return;
+        const ctx = context();
+        if (busy || !ctx || ctx.policyId) return;
         const bounds = button.getBoundingClientRect();
         const menu = document.createElement('div');
         menu.setAttribute('role', 'group');
@@ -1609,9 +1631,11 @@
         const old = document.getElementById(BUTTON_ID);
         if (busy && activeContext && !samePage(activeContext)) controller?.abort();
         if (!ctx) { closeExportMenu(); old?.remove(); return; }
-        if (old && old.parentElement === ctx.toolbar) {
+        const mode = ctx.policyId ? 'policy' : 'customer';
+        const label = ctx.policyId ? 'Go to Customer ACORD' : 'Export List ▾';
+        if (old && old.parentElement === ctx.toolbar && old.dataset.mciMode === mode) {
             if (old.disabled !== busy) old.disabled = busy;
-            if (!busy && old.textContent !== 'Export List ▾') old.textContent = 'Export List ▾';
+            if (!busy && old.textContent !== label) old.textContent = label;
             alignExportButton(ctx.toolbar, old);
             return;
         }
@@ -1620,8 +1644,9 @@
         const button = document.createElement('button');
         button.id = BUTTON_ID;
         button.type = 'button';
-        button.textContent = 'Export List ▾';
-        button.title = 'Review certificate holders, export CSV, or export all customer masters for Customer Search';
+        button.dataset.mciMode = mode;
+        button.textContent = label;
+        button.title = ctx.policyId ? 'Open the customer ACORD tab to export all master certificates' : 'Review certificate holders, export CSV, or export all customer masters for Customer Search';
         button.setAttribute('aria-expanded', 'false');
         button.style.cssText = 'position:absolute;top:50%;left:8px;transform:translateY(-50%);display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:24px;min-height:0;margin:0;padding:0 9px;background:#438b32;color:#fff;border:1px solid #367526;border-radius:3px;font:600 12px/16px Arial;cursor:pointer;white-space:nowrap;overflow:hidden;';
         button.disabled = busy;
@@ -1630,7 +1655,10 @@
         button.addEventListener('click', event => {
             event.preventDefault();
             event.stopPropagation();
-            showExportMenu(button);
+            const current = context();
+            if (!current || busy) return;
+            if (current.policyId) goToCustomerAcord(current);
+            else showExportMenu(button);
         });
         const icon = ctx.toolbar.querySelector('img[alt="List View"]');
         if (icon) icon.after(button);
