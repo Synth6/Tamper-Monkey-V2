@@ -6,6 +6,8 @@
 // @match        https://app.qqcatalyst.com/Contacts/Carrier/Details/*
 // @grant        none
 // @run-at       document-idle
+// @updateURL    https://raw.githubusercontent.com/Synth6/Tamper-Monkey-V2/main/MCI_QQ_Business_Contacts_Enhanced.user.js
+// @downloadURL  https://raw.githubusercontent.com/Synth6/Tamper-Monkey-V2/main/MCI_QQ_Business_Contacts_Enhanced.user.js
 // ==/UserScript==
 (() => {
   'use strict';
